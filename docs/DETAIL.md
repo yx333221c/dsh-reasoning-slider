@@ -344,12 +344,39 @@ the same code path as mouse drags), and the dialog's failure path in the
 browser (covered by the unit tests only). The confirmation dialog's wording is
 the plugin's own copy, matching the shipped Chinese and English strings.
 
-### Desktop install
+### Installed desktop confirmation
 
-The published `0.1.0` package was installed into the running desktop profile
-through the plugin manager. For `0.2.0` the same `install_bundle` route is
-used; see the release notes of the tag for what was observed in the running
-app.
+Version `0.1.0` was the first package installed into the running DSH Desktop
+profile through the plugin manager (`install_bundle`); the live window then
+exposed the inline composer chip `Slider "思考强度"` beside the model seat.
+
+For `0.2.0` the same manager route was used: the installed bundle was removed
+and `@yx333221c/dsh-reasoning-slider@0.2.0` (resolved from npm; registry
+shasum `c49eebe4822c11eca9a8f46f8b0c70ef52a3e88a`, the tarball built from the
+release commit) was installed again. The installed `package.json` reports
+`0.2.0` and the installed `client.js` carries `id: 'reasoning-deck'`. The
+running desktop window (DSH `0.3.0-rc.2`, real DeepSeek provider model, no
+profile file edited by hand) then exposed through the Windows accessibility
+tree:
+
+- the composer no longer contains any `Slider` from the plugin — the 0.1
+  inline chip is gone; the model seat still reads
+  `选择模型，当前 DeepSeek-V4.1-Flash-1214 · x0.12→x0.06，推理等级 Extra High`;
+- expanding the model seat opens `Menu "模型与推理等级"` whose contents are:
+  - `MenuItem "DeepSeek-V4.1-Flash-1214 · x0.12→x0.06"` — the shipped model
+    row, now the centred model name;
+  - `Slider "思考强度" = "Extra High 思考强度"` with helpText
+    `拖动调整模型的思考强度：拖动时滑块自由跟手，松开后吸附到最近的档位。修改将在下一次模型请求时生效；正在进行的步骤仍使用开始时的强度。`
+    — the v0.2 slider in the picker, reporting the same `Extra High` as the
+    seat;
+  - `Button "智能体团队协作"` with the Toggle pattern (the inline switch).
+- the native `推理等级` row and the old `智能体团队协作 关闭 ›` summary row are
+  absent from the tree; Escape closed the picker and returned focus to the
+  seat.
+
+That session was mid-turn, so no value was changed in the real desktop
+window; value changes, the teamwork confirmation flow and the celebration were
+exercised on the scratch host described above, not on the user's account.
 
 ## History: 0.1 inline composer chip
 
