@@ -1,9 +1,27 @@
 {
   "name": "@yx333221c/dsh-reasoning-slider",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Codex-style reasoning effort slider for the DSH composer, driven by the selected model's advertised thinking levels.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "reasoning-effort",
+    "thinking",
+    "slider"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yx333221c/dsh-reasoning-slider.git"
+  },
+  "homepage": "https://github.com/yx333221c/dsh-reasoning-slider#readme",
+  "bugs": {
+    "url": "https://github.com/yx333221c/dsh-reasoning-slider/issues"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
