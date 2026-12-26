@@ -18,7 +18,7 @@
  */
 export function createSliderPlugin(React, require, core) {
   const h = React.createElement
-  const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
+  const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = React
   const {
     COPY, ladderOf, resolveValue, fractionOfIndex, indexFromFraction,
     nextIndexForKey, selectionForStop, selectionFromProjection, normalizeSelection, reasoningFor,
@@ -111,6 +111,9 @@ export function createSliderPlugin(React, require, core) {
       // the slider until the button is released.
       event.preventDefault()
       event.stopPropagation()
+      // A pressed slider takes keyboard focus like a native range input, so
+      // arrow keys work straight after a click or drag.
+      try { event.currentTarget.focus?.({ preventScroll: true }) } catch {}
       const next = indexAt(event.clientX)
       // Remember where the drag started: the commit is a no-op when the
       // pointer is released back on that same stop.
@@ -224,11 +227,39 @@ export function createSliderPlugin(React, require, core) {
       const [pending, setPending] = useState(null) // selection being saved
       const [failure, setFailure] = useState(null) // { message, retryIndex }
       const [toast, setToast] = useState(null)
+      // Fixed-viewport placement for the failure notice, measured from the
+      // control so it never leaves the screen (the composer may sit in a
+      // narrow panel or a phone viewport).
+      const [toastPos, setToastPos] = useState(null)
       const generation = useRef(0)
       const trackRef = useRef(null)
+      const rootRef = useRef(null)
+      const toastRef = useRef(null)
       const mounted = useRef(true)
       const projectionAtSubmit = useRef(undefined)
       useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+
+      useLayoutEffect(() => {
+        if (toast === null) { setToastPos(null); return }
+        const root = rootRef.current
+        const el = toastRef.current
+        if (root === null || el === null || typeof window === 'undefined' || typeof window.innerWidth !== 'number') return
+        const measure = () => {
+          const r = root.getBoundingClientRect()
+          const vw = window.innerWidth
+          const vh = window.innerHeight
+          const width = Math.max(120, Math.min(360, vw - 24))
+          const left = Math.max(12, Math.min(vw - width - 12, r.left + r.width / 2 - width / 2))
+          const box = el.getBoundingClientRect()
+          const height = Number.isFinite(box.height) && box.height > 0 ? box.height : 40
+          // Above the control when there is room, otherwise below it.
+          if (r.top - 8 - height >= 8) setToastPos({ left: Math.round(left), bottom: Math.round(vh - r.top + 8), maxWidth: width })
+          else setToastPos({ left: Math.round(left), top: Math.round(r.bottom + 8), maxWidth: width })
+        }
+        measure()
+        window.addEventListener?.('resize', measure)
+        return () => { window.removeEventListener?.('resize', measure) }
+      }, [toast])
 
       // Load the catalog on mount; a Host-side model change refreshes it.
       useEffect(() => {
@@ -282,8 +313,8 @@ export function createSliderPlugin(React, require, core) {
       const locked = props.locked === true || sessionId === undefined
       const usable = !locked && ladder.stops.length > 1
 
-      const report = useCallback((message, retryIndex) => {
-        setFailure({ message, retryIndex: retryIndex === undefined ? null : retryIndex })
+      const report = useCallback((message, retryIndex, fromIndex) => {
+        setFailure({ message, retryIndex: retryIndex === undefined ? null : retryIndex, fromIndex })
         setToast({ seq: Date.now() + Math.random(), text: message })
       }, [])
 
@@ -313,6 +344,7 @@ export function createSliderPlugin(React, require, core) {
         projectionAtSubmit.current = projectedKey
         setPending(next.value)
         setFailure(null)
+        setToast(null)
         Promise.resolve().then(() => ports.select(sessionId, next.value)).then((result) => {
           if (!mounted.current || mine !== generation.current) return
           setPending(null)
@@ -323,24 +355,31 @@ export function createSliderPlugin(React, require, core) {
           }
           if (result !== null && typeof result === 'object' && result.ok === true) {
             setPreview({ index, key: routeKey, saved: true })
+            setFailure(null)
+            setToast(null)
             return
           }
           const error = result !== null && typeof result === 'object' ? result.error : undefined
           const code = error?.code
-          const detail = error?.message
+          const detail = typeof error?.message === 'string' ? error.message : ''
           setPreview(null)
           const now = copyRef.current
-          report(now.failed + (code === 'session/writer-held' ? ': ' + now.sessionInUse : detail !== undefined ? ': ' + detail : ''), index)
           // The Host refused the effort this browser believed the model
           // offers: the catalog in hand is stale. Reload it so the stops
           // catch up with the provider instead of failing again on retry.
-          void catalog.load(true)
+          const refused = code === 'session/model-unavailable' || /does not support reasoning effort|UNSUPPORTED_REASONING_EFFORT/i.test(detail)
+          const message = code === 'session/writer-held' ? now.failedInUse
+            : refused ? now.failedRefused
+            : now.failedGeneric
+          report(message, index, fromIndex)
+          try { console.warn('[reasoning-slider] the Host refused the effort change:', code ?? '', detail) } catch {}
+          if (refused || code === undefined) void catalog.load(true)
         }).catch((error) => {
           if (!mounted.current || mine !== generation.current) return
           setPending(null)
           setPreview(null)
-          report(copyRef.current.failed + ': ' + (error instanceof Error ? error.message : String(error)), index)
-          void catalog.load(true)
+          try { console.warn('[reasoning-slider] the effort change did not reach the Host:', error) } catch {}
+          report(copyRef.current.failedTransport, index, fromIndex)
         })
       }, [projected, ladder, settled, sessionId, report, projectedKey, routeKey])
 
@@ -352,7 +391,7 @@ export function createSliderPlugin(React, require, core) {
       const loading = catalogState.status === 'loading' || catalogState.status === 'idle'
       const singleLevel = ladder.stops.length === 1
       const title = unsupported ? copy.unsupported
-        : singleLevel ? copy.singleLevel + ' ' + copy.unsupported
+        : singleLevel ? copy.singleLevel
         : failure !== null ? failure.message
         : copy.hint
 
@@ -361,7 +400,7 @@ export function createSliderPlugin(React, require, core) {
         setPreview({ index, key: routeKey, saved: false })
       }
 
-      return h('div', { className: ROOT + '-root', 'data-dsh-reasoning-slider': '', 'data-dsh-rs-alert': toast !== null ? 'true' : undefined },
+      return h('div', { ref: rootRef, className: ROOT + '-root', 'data-dsh-reasoning-slider': '', 'data-dsh-rs-alert': toast !== null ? 'true' : undefined },
         h('div', {
           className: ROOT + '-control',
           'data-dsh-rs-state': saving ? 'saving' : unsupported ? 'unsupported' : 'ready',
@@ -384,19 +423,30 @@ export function createSliderPlugin(React, require, core) {
                 role: 'status',
                 title: unsupported ? copy.unsupported : loading ? copy.unavailable : copy.unsupported,
               }, unsupported ? '—' : '…'),
-          h('span', { className: ROOT + '-value', 'aria-hidden': 'true', 'data-dsh-rs-value': '' }, saving ? copy.pending : label),
-          h('span', { className: ROOT + '-sr', role: 'status', 'aria-live': 'polite' }, saving ? copy.pending : (unsupported || singleLevel ? copy.unsupported : '')),
+          h('span', { className: ROOT + '-value', 'aria-hidden': 'true', 'data-dsh-rs-value': '' },
+            saving
+              ? [h('span', { key: 'spinner', className: ROOT + '-spinner', 'aria-hidden': 'true' }), h('span', { key: 'text', className: ROOT + '-pending' }, copy.pending)]
+              : label),
+          h('span', { className: ROOT + '-sr', role: 'status', 'aria-live': 'polite' }, saving ? copy.pending : (unsupported ? copy.unsupported : singleLevel ? copy.singleLevel : '')),
           h('span', { className: ROOT + '-tooltip', role: 'tooltip' }, title),
-          saving ? h('span', { className: ROOT + '-spinner', 'aria-hidden': 'true' }) : null,
         ),
         toast !== null
-          ? h('div', { className: ROOT + '-toast', role: 'alert' },
-              h('span', null, toast.text),
+          ? h('div', {
+              ref: toastRef,
+              className: ROOT + '-toast' + (toastPos === null ? '' : ' ' + ROOT + '-toast-fixed'),
+              role: 'alert',
+              style: toastPos === null ? undefined : {
+                left: toastPos.left + 'px',
+                maxWidth: toastPos.maxWidth + 'px',
+                ...(toastPos.top !== undefined ? { top: toastPos.top + 'px', bottom: 'auto' } : { bottom: toastPos.bottom + 'px', top: 'auto' }),
+              },
+            },
+              h('span', { className: ROOT + '-toast-text' }, toast.text),
               failure?.retryIndex !== null && failure?.retryIndex !== undefined
                 ? h('button', {
                     type: 'button',
                     className: ROOT + '-retry',
-                    onClick: () => { const index = failure.retryIndex; setToast(null); commit(index, settled.value) },
+                    onClick: () => { const { retryIndex, fromIndex } = failure; setToast(null); commit(retryIndex, fromIndex ?? settled.value) },
                   }, copy.retry)
                 : null,
               h('button', {
@@ -429,11 +479,19 @@ export function createSliderPlugin(React, require, core) {
 .${ROOT}-control[data-dsh-rs-state="saving"] { opacity: 0.75; }
 .${ROOT}-control[data-dsh-rs-explicit="true"] .${ROOT}-value { color: var(--dsw-alias-label-primary, #e6e8eb); }
 .${ROOT}-label { flex: 0 0 auto; }
-.${ROOT}-value { flex: 0 0 auto; min-width: 2.5em; color: var(--dsw-alias-label-secondary, #8a8f98); font-variant-numeric: tabular-nums; }
+/* The value column has one reserved width for every stop name and for the
+   applying notice, so the chip, its track and the thumb never shift when the
+   caption changes during a drag or while a save is in flight. */
+.${ROOT}-value {
+  flex: 0 0 auto; position: relative; display: inline-flex; align-items: center;
+  width: var(--dsh-rs-value-width, 6.5em); overflow: hidden;
+  color: var(--dsw-alias-label-secondary, #8a8f98); font-variant-numeric: tabular-nums;
+}
+.${ROOT}-pending { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .${ROOT}-empty { display: inline-flex; align-items: center; justify-content: center; min-width: 84px; height: 16px; color: var(--dsw-alias-label-tertiary, #6b7079); }
 .${ROOT}-track {
   --dsh-rs-inset: 8px;
-  position: relative; flex: 0 0 auto; width: 104px; height: 20px; cursor: pointer;
+  position: relative; flex: 0 0 auto; width: 104px; height: 28px; cursor: pointer;
   touch-action: none; outline: none;
 }
 .${ROOT}-track[aria-disabled="true"] { cursor: default; opacity: 0.55; }
@@ -466,25 +524,29 @@ export function createSliderPlugin(React, require, core) {
 .${ROOT}-control[data-dsh-rs-state="unsupported"] .${ROOT}-tooltip { text-align: center; }
 .${ROOT}-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .${ROOT}-spinner {
-  position: absolute; right: 2px; top: 50%; width: 10px; height: 10px; margin-top: -5px;
+  flex: 0 0 auto; width: 10px; height: 10px; margin-right: 4px; box-sizing: border-box;
   border-radius: 50%; border: 1.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.4));
   border-top-color: var(--dsw-alias-brand-primary, #4b8bf5); animation: ${ROOT}-spin 700ms linear infinite;
 }
 @keyframes ${ROOT}-spin { to { transform: rotate(360deg); } }
 .${ROOT}-toast {
-  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 1200;
-  display: flex; align-items: center; gap: 8px; max-width: 340px; width: max-content;
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 1200; box-sizing: border-box;
+  display: flex; align-items: flex-start; gap: 8px; max-width: 340px; width: max-content;
   padding: 7px 10px; border-radius: var(--dsw-radius-md, 12px);
   background: var(--dsw-alias-bg-overlay, #1f2227); color: var(--dsw-alias-state-error-primary, #e5484d);
   border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25));
   box-shadow: var(--dsw-elevation-prominent, 0 4px 16px rgba(0,0,0,0.2));
-  font-size: 12px; line-height: 17px; white-space: normal;
+  font-size: 12px; line-height: 17px; white-space: normal; text-align: left;
 }
-.${ROOT}-retry { flex: none; border: none; background: transparent; color: var(--dsw-alias-brand-primary, #4b8bf5); font: inherit; cursor: pointer; padding: 0; }
-.${ROOT}-dismiss { flex: none; border: none; background: transparent; color: var(--dsw-alias-label-secondary, #8a8f98); font: inherit; font-size: 14px; line-height: 1; cursor: pointer; padding: 0 2px; }
+/* Once measured, the notice is placed in viewport coordinates and clamped to
+   the viewport, so a narrow composer or a phone never pushes it off-screen. */
+.${ROOT}-toast-fixed { position: fixed; right: auto; bottom: auto; }
+.${ROOT}-toast-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.${ROOT}-retry { flex: none; border: none; background: transparent; color: var(--dsw-alias-brand-primary, #4b8bf5); font: inherit; font-weight: 600; cursor: pointer; padding: 0; white-space: nowrap; }
+.${ROOT}-dismiss { flex: none; border: none; background: transparent; color: var(--dsw-alias-label-secondary, #8a8f98); font: inherit; font-size: 14px; line-height: 17px; cursor: pointer; padding: 0 2px; }
 .${ROOT}-retry:focus-visible, .${ROOT}-dismiss:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4b8bf5); outline-offset: 2px; border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) { .${ROOT}-thumb, .${ROOT}-tooltip { transition: none; } .${ROOT}-spinner { animation: none; } }
-@media (max-width: 640px) { .${ROOT}-track { width: 76px; } .${ROOT}-label { display: none; } }
+@media (max-width: 640px) { .${ROOT}-control { --dsh-rs-value-width: 6.5em; } .${ROOT}-track { width: 76px; } .${ROOT}-label { display: none; } }
 `
 
   return { makeControl, STYLE, catalogSource: makeCatalogSource }

@@ -75,6 +75,11 @@ const React = {
     instance.hooks[index] = hook
     pendingEffects.push(hook)
   },
+  // The harness runs every effect after the render pass, so layout effects
+  // share the useEffect implementation (the component only measures rects).
+  useLayoutEffect(fn, deps) {
+    return React.useEffect(fn, deps)
+  },
   useSyncExternalStore(subscribe, getSnapshot) {
     const instance = currentInstance
     const index = instance.cursor++
@@ -495,7 +500,7 @@ test('a rejected save reloads the model catalog so stale stops catch up', async 
   fresh = true
   slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
   await settle(render)
-  assert.match(alertText(), /does not support reasoning effort/)
+  assert.match(alertText(), /模型当前不提供这个思考档位/)
   assert.ok(catalogCalls >= 2, 'catalog was reloaded after the rejection')
   assert.equal(slider().props['aria-valuemax'], 1, 'the stale third stop is gone')
   assert.equal(valueText(), 'High')
@@ -509,12 +514,12 @@ test('the dismiss button clears the failure notice', async () => {
   await settle(render)
   slider().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
   await settle(render)
-  assert.match(alertText(), /nope/)
+  assert.match(alertText(), /无法修改思考强度，请重试。/)
   const dismiss = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-dismiss'))
   dismiss.props.onClick()
   await settle(render)
   assert.equal(alertText(), '')
-  assert.equal(tooltipText().startsWith('修改将在'), true)
+  assert.match(tooltipText(), /拖动调整模型的思考强度/)
 })
 
 test('a synchronous throw from the remote is reported the same way', async () => {
@@ -525,7 +530,7 @@ test('a synchronous throw from the remote is reported the same way', async () =>
   slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
   await settle(render)
   assert.equal(valueText(), 'High')
-  assert.match(alertText(), /socket closed/)
+  assert.match(alertText(), /连接 DSH 失败/)
 })
 
 test('a model without reasoning metadata shows the unsupported state and no track', async () => {
@@ -732,6 +737,83 @@ test('a subagent session never falls back to the catalog default', async () => {
   await settle(render)
   assert.equal(slider(), undefined)
   assert.equal(control().props['data-dsh-rs-state'], 'unsupported')
+})
+
+test('a successful save clears an older failure notice', async () => {
+  resetHarness()
+  let attempts = 0
+  const client = startClient({
+    catalog: THREE_GROUPS,
+    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } },
+    selectModel: request => {
+      attempts += 1
+      if (attempts === 1) throw new Error('Failed to fetch')
+      return { ok: true, value: { selected: request } }
+    },
+  })
+  const render = () => client.render({})
+  await settle(render)
+  // First key: High, transport fails -> notice with Retry.
+  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.match(alertText(), /连接 DSH 失败/)
+  // Second key: one stop up from the reverted Light, succeeds -> the stale notice must be gone.
+  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.equal(valueText(), 'High')
+  assert.equal(client.calls.select[1].reasoningEffort, 'high')
+  assert.equal(alertText(), '')
+  assert.equal(hosts().find(node => node.props?.['data-dsh-reasoning-slider'] !== undefined)?.props['data-dsh-rs-alert'], undefined)
+  assert.equal(client.calls.select.length, 2)
+})
+
+test('Retry re-sends the level that failed, not wherever the thumb sits now', async () => {
+  resetHarness()
+  let attempts = 0
+  let projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } }
+  const client = startClient({
+    catalog: THREE_GROUPS,
+    projection: () => projection,
+    selectModel: request => {
+      attempts += 1
+      if (attempts === 1) return { ok: false, error: { code: 'session/writer-held', message: 'busy' } }
+      return { ok: true, value: { selected: request } }
+    },
+  })
+  const render = () => client.render({})
+  await settle(render)
+  slider().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.equal(valueText(), 'Light', 'reverted')
+  assert.match(alertText(), /另一个 DSH 实例/)
+  // Meanwhile the shipped picker moves the session elsewhere.
+  projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } }
+  rerenderScheduled = true
+  await settle(render)
+  assert.equal(valueText(), 'High')
+  const retry = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-retry'))
+  assert.notEqual(retry, undefined)
+  retry.props.onClick()
+  await settle(render)
+  assert.equal(client.calls.select.length, 2)
+  assert.equal(client.calls.select[1].reasoningEffort, 'xhigh', 'Retry asks for the level that failed')
+})
+
+test('the pending caption and spinner are rendered inside the value column', async () => {
+  resetHarness()
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => new Promise(() => {}) })
+  const render = () => client.render({})
+  await settle(render)
+  slider().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.equal(control().props['data-dsh-rs-state'], 'saving')
+  const valueNode = hosts().find(node => node.props?.['data-dsh-rs-value'] !== undefined)
+  const classes = flatten(valueNode.children).map(n => typeof n === 'string' ? n : n.props?.className ?? '')
+  assert.ok(classes.some(c => c.includes('dsh-rs-spinner')), 'spinner is in flow inside the value column')
+  assert.ok(classes.some(c => c.includes('dsh-rs-pending')), 'pending text follows the spinner')
+  assert.match(valueText(), /正在应用…/)
+  // A failure notice carries a measured, viewport-clamped placement once the DOM can be measured.
+  // (Without a DOM rect the notice stays in its CSS fallback position.)
 })
 
 test('the stylesheet is removed and store subscriptions released when the plugin unloads', async () => {
