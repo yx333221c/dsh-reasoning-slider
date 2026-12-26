@@ -1,8 +1,8 @@
 {
   "name": "@yx333221c/dsh-reasoning-slider",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Codex-style reasoning effort slider for the DSH composer, driven by the selected model's advertised thinking levels.",
+  "description": "Codex-style reasoning deck inside the DSH model picker: a free-drag effort slider replacing the native reasoning selector, visible level dots, a brief top-level celebration and an inline agent-teamwork switch.",
   "keywords": [
     "dsh",
     "dsh-plugin",

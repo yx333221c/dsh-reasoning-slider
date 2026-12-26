@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Reasoning slider",
-    "description": "Codex-style reasoning effort slider in the composer. Shows the current model's offered thinking levels from least to most effort, applies the chosen level to the current session through DSH's own model selection, and leaves the model picker untouched. Uses the theme tokens so it follows light and dark appearance.",
+    "description": "Codex-style reasoning deck inside the model picker: the current model name stays centred, the reasoning level sits above a purple gradient pill slider, and the native reasoning-level row is replaced. The thumb drags freely and snaps to the nearest advertised stop on release; a dot for every level stays visible filled or unfilled, reaching the top plays a brief celebration, and agent teamwork becomes an inline switch. The model list is unchanged. Uses theme tokens for light and dark appearance.",
     "detail": "docs/DETAIL.md"
   }
 }
