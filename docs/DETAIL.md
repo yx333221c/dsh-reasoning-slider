@@ -76,8 +76,9 @@ slider is therefore durable across reloads and shared with the model picker.
   `off` level for DeepSeek providers; it offers every advertised level.
 - **Catalog lag.** The slider reads the catalog once per page and refreshes it
   on `llm/models-updated`, `llm/adapters-updated` and
-  `settings/document-updated` events. A model the catalog cannot resolve shows
-  the unsupported state until the catalog refreshes.
+  `settings/document-updated` events, and again after the Host rejects an
+  effort as unsupported. A model the catalog cannot resolve shows the
+  unsupported state until the catalog refreshes.
 - **Addressed (non-continuable) subagents** are read-only, as with the shipped
   picker; the slider reverts and saves nothing.
 
@@ -85,7 +86,7 @@ slider is therefore durable across reloads and shared with the model picker.
 
 ```
 plugin/dsh-reasoning-slider/
-  package.json            dsh.bundle.patch + dsh.client (immediately, inject conversation)
+  package.json            dsh.bundle.patch + dsh.client (immediately; inject conversation + api-remotes)
   cordis.patch.yml        inserts one row: id reasoning-slider
   index.js                Host half: empty apply(); exists so the bundle is a real Loader row
   core.js                 pure logic: effort sorting, ladder projection, pointer/keyboard maths, copy
@@ -132,14 +133,61 @@ stylesheet and its store subscriptions.
 
 ## Verification
 
-- `node --test` from the package directory: 46 tests covering `core.js`, the
+- `node --test` from the package directory: 54 tests covering `core.js`, the
   generated `client.js` driven through a stateful hooks runtime (drag preview,
   single save on release, release-without-change, pointer cancel, keyboard,
-  rejection + retry, sync throw, unsupported/single-level/locked states,
-  subagent routing, language switch, projection update, unmount), and build
+  rejection + retry + catalog refresh, sync throw, unsupported/single-level/
+  locked states, subagent routing, language switch, projection update, stale
+  save after a model switch, catalog-default fallback, unmount), and build
   freshness / manifest checks.
-- Real-host verification is recorded below once performed.
+- Real-host verification is recorded below.
 
 ### Real host
 
-_Pending: the first live run against a separate test profile._
+Verified against DSH `0.3.0-rc.2` on Windows (the bundled `dsh web` host, run
+against a throwaway `DSH_HOME` with a scratch profile; the desktop profile was
+not touched during verification). Because the scratch profile has no provider
+credentials, a disposable in-process LLM adapter named `fixture` was added to
+that scratch profile only. It advertises four synthetic models — three levels
+(`low`, `high`, `xhigh`; default `high`), five levels (`low` … `max`; default
+`medium`), one level (`high` only) and one without reasoning metadata — and
+echoes the `reasoningEffort` each stream call receives. The page was driven
+with real Chrome DevTools mouse and keyboard events in a headless Chrome 159
+against the scratch host; the plugin under test was the linked package
+directory, not a copy.
+
+| Claim | How it was checked |
+|---|---|
+| The control renders in the composer tool row | Headless Chrome against the scratch host: the slider root sits between the permission chip and the model seat at the same 28 px height / 13 px type / 8 px radius as the host chips; screenshots in dark and light palettes |
+| The ladder follows the selected model | Selecting the fixture models through the built-in model picker: three-level model → 3 ticks, `aria-valuemax=2`, value `High` (adapter default) and not explicit; five-level model → 5 ticks, `aria-valuemax=4`, value `Medium`; single-level model → 1 tick, track disabled, tooltip says only one level is offered; plain model → no track, muted placeholder |
+| Drag previews and commits once on release | Real mouse drag from the thumb to the left end: during the drag the caption read `Light` while the model seat still read `High`; after release the model seat read `Light` and the session log gained one `model/selection` event with `reasoningEffort: "low"` |
+| The shipped model picker stays in sync | After each slider commit the built-in model seat's effort caption changed to the same level (`Light`, then `Extra high`) |
+| The choice reaches the model request | A prompt sent after the drag produced `[rs-fixture-llm] stream {"model":"three-level","reasoningEffort":"xhigh"}` in the Host log and the reply `Fixture reply: reasoningEffort=xhigh` in the transcript |
+| Keyboard works | Real `Home`, `ArrowRight`, `End`, `ArrowRight` key events on the focused slider moved the value `Extra high → Light → High → Extra high`, the seat caption followed each time, and the extra `ArrowRight` at the top sent no duplicate request |
+| The choice persists across reload | After a page reload the slider and the model seat both showed `Extra high`, and the scratch profile's `cordis.patch.yml` carried the saved default (`provider: fixture`, `model: three-level`, `reasoningEffort: low` at that point) |
+| Language switches live | Through the host's own Settings dialog: 中文 → English changed the label to `Reasoning`, `aria-label` to `Reasoning effort`, `aria-valuetext` to `High reasoning effort`, and the tooltip to English without a reload; switching back restored Chinese. The control stayed mounted throughout |
+| A Host rejection reverts and offers Retry | The fixture withdrew `xhigh` for one exact-model lookup: the slider reverted to `Light`, showed the Host's message (`does not support reasoning effort "xhigh"`) with 重试 and ×, and no tooltip overlapped the notice. The failure triggered a catalog refresh; Retry then succeeded (`Extra high`) |
+| A session with no recorded selection uses the catalog default | After restarting the scratch host, a fresh session showed the catalog default selection's saved effort (`Light`) as not explicit; a subagent session never uses that fallback |
+| Light/dark and narrow viewport | Emulated `prefers-color-scheme: light` and dark; computed colours came from the theme tokens (`--dsw-alias-brand-primary` is `rgb(15,17,21)` in light and near-white in dark). At 390 px the track shrinks to 76 px, the label is hidden, and there is no horizontal overflow |
+
+Observed during the live run and fixed in the plugin before release:
+
+- `ctx.remote.models` read without a matching Cordis `inject` threw
+  `cannot get property "remote.models" without inject`; the client now
+  injects `sessions`, `remote`, `remote.models`, `remote.session` and
+  `remote.subagents`, and the package's `dsh.client.inject` names
+  `@deepseek-ai/dsh-api-remotes`.
+- A fresh session with no `modelSelection` projection showed the unsupported
+  placeholder; the slider now falls back to the catalog's `default` selection
+  for ordinary sessions (never for subagents).
+- An accepted save whose projection update had not yet arrived could be
+  re-sent when the thumb was pressed again; commit now compares against the
+  value the interaction started from.
+- A save that settled after the model or session changed could show its
+  failure against the new model; such results are now ignored.
+- The hint tooltip and a failure notice occupied the same spot above the
+  control; the tooltip is suppressed while a notice is shown.
+
+Not verified in a live host: a real provider account (the fixture adapter
+stands in for one), mobile touch dragging (pointer events are the same code
+path as mouse drags), and the desktop Electron window itself.

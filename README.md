@@ -9,13 +9,17 @@ selection.
 - **Model-aware.** Stops come from the selected model's catalog metadata
   (`model.reasoning.efforts`); a model that advertises `low / high / xhigh`
   gets three stops, one that advertises five gets five. Adapter-invented ids
-  and names are shown as-is.
+  and names are shown as-is. A model with a single level shows a disabled
+  track; one without reasoning metadata shows a muted placeholder.
 - **Session-scoped.** Changes apply to the session the slider is in and follow
   DSH's own rules: the next model request uses the new effort, a running step
-  keeps the one it started with. The shipped model picker stays in sync.
+  keeps the one it started with. The shipped model picker stays in sync, and a
+  fresh session shows the deployment's saved default effort until you change
+  it.
 - **Codex-style feel.** Drag with live preview, release to commit one change;
   arrow keys step, Home/End jump; a hover tooltip says what the slider does;
-  failures revert the thumb and offer Retry.
+  failures revert the thumb, show the Host's reason with Retry, and refresh
+  the model's offered stops.
 - **Theme-aware.** Uses `--dsw-alias-*` tokens and the host's focus ring, so it
   follows light and dark themes and the active language (English / 中文).
 
