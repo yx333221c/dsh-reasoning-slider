@@ -486,6 +486,9 @@ export function createSliderPlugin(React, require, core) {
   flex: 0 0 auto; position: relative; display: inline-flex; align-items: center;
   width: var(--dsh-rs-value-width, 6.5em); overflow: hidden;
   color: var(--dsw-alias-label-secondary, #8a8f98); font-variant-numeric: tabular-nums;
+  /* The width above is a minimum reservation; a stop name longer than it may
+     grow the column rather than being cut off. */
+  min-width: var(--dsh-rs-value-width, 6.5em); width: auto;
 }
 .${ROOT}-pending { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .${ROOT}-empty { display: inline-flex; align-items: center; justify-content: center; min-width: 84px; height: 16px; color: var(--dsw-alias-label-tertiary, #6b7079); }
