@@ -1,19 +1,30 @@
 /**
- * Browser-side slider implementation, kept free of `window.__ModuleLoader__`
- * so Node tests can exercise it with a fake React/DOM. The loader wrapper is
- * `client.js`; it evaluates this file and passes the shared React instance.
+ * Browser-side implementation of the Codex-style reasoning deck inside the
+ * DSH model picker, kept free of `window.__ModuleLoader__` so Node tests can
+ * exercise it with a fake React/DOM. The loader wrapper is generated into
+ * `client.js` by `scripts/build-client.mjs`.
  *
- * The control is a single row that sits in the composer tool row
- * (`conversation.input.right`), right before the model seat. It reads the
- * session's durable `modelSelection` projection and the Host's model catalog,
- * and writes through `remote.session.selectModel` (or the subagent route for
- * continuable children) — the same entry the shipped model picker uses, so
- * both surfaces stay in agreement.
+ * The deck is registered into the shipped model picker's options slot
+ * (`conversation.input.model.options`) and only exists while the picker's root
+ * pane is open. It turns that pane into:
+ *
+ *        Reasoning level        (top, centred, accent colour)
+ *            High
+ *
+ *         Model name  ›          (middle, centred — the shipped model row,
+ *                                 clicking it opens the unchanged model list)
+ *
+ *     ●━━━━━━━━━━━━━━━━●        (bottom: free-drag slider, snaps on release)
+ *
+ *        Agent teamwork   [◉]    (native-style switch, replaces the old row)
+ *
+ * The shipped model list pane (`role="group"` once drilled into) is untouched:
+ * our panel attribute is only set while the root pane is on screen.
  */
 
 /**
  * @param {object} React - the shared React module from the page module table
- * @param {object} require - the page's module require (kept for symmetry)
+ * @param {object} require - the page's module require
  * @param {object} core - the pure helpers from core.js
  */
 export function createSliderPlugin(React, require, core) {
@@ -25,6 +36,8 @@ export function createSliderPlugin(React, require, core) {
   } = core
 
   const ROOT = 'dsh-rs'
+  /** How long the highest-level celebration stays on screen (ms). */
+  const BURST_MS = 900
 
   /** Locale id from the host locale service, read defensively. */
   function activeLocale(ctx) {
@@ -48,7 +61,7 @@ export function createSliderPlugin(React, require, core) {
 
   /**
    * One shared catalog reader per page: the catalog changes rarely, and every
-   * mounted slider should reuse the same fetch.
+   * mounted deck should reuse the same fetch.
    */
   function makeCatalogSource(readCatalog) {
     let state = { status: 'idle', value: null, error: null }
@@ -84,25 +97,70 @@ export function createSliderPlugin(React, require, core) {
     return 'calc(var(--dsh-rs-inset) + (100% - 2 * var(--dsh-rs-inset)) * ' + Number(fraction.toFixed(4)) + ')'
   }
 
-  /**
-   * The visual track: a rail, a filled portion, a thumb and a tick per stop.
-   * Pointer drag previews live; the commit happens once on release so a drag
-   * across the track sends one selection, not one per stop.
-   */
-  function Track({ stops, value, disabled, copy, onChange, onCommit, onCancel, trackRef }) {
-    const [dragging, setDragging] = useState(false)
-    const last = stops.length - 1
-    const fraction = fractionOfIndex(value, stops.length)
-    const current = stops[Math.max(0, Math.min(last, value))]
-    const drag = useRef(null)
+  /** Deterministic sparkle positions for the highest-level celebration. */
+  const SPARKS = Object.freeze([
+    { x: 9, y: 38, dx: -6, dy: -9, delay: 0, scale: 0.9 },
+    { x: 21, y: 64, dx: 5, dy: -8, delay: 70, scale: 0.7 },
+    { x: 34, y: 30, dx: -4, dy: -10, delay: 120, scale: 1.1 },
+    { x: 48, y: 58, dx: 6, dy: -9, delay: 40, scale: 0.8 },
+    { x: 62, y: 36, dx: -5, dy: -8, delay: 160, scale: 1.0 },
+    { x: 74, y: 62, dx: 4, dy: -10, delay: 90, scale: 0.75 },
+    { x: 86, y: 42, dx: 6, dy: -8, delay: 20, scale: 0.95 },
+  ])
 
-    const indexAt = (clientX) => {
+  /**
+   * The pill track: a rail, a gradient fill, one visible dot per offered stop,
+   * a thumb that follows the pointer freely while dragging, and a short
+   * celebration when the thumb reaches the highest stop. The selection is
+   * committed once, on release, at the stop nearest to where it was dropped.
+   */
+  function Track({ stops, value, disabled, copy, routeKey, celebrate, onChange, onCommit, onCancel, trackRef }) {
+    const [dragging, setDragging] = useState(false)
+    const [dragFraction, setDragFraction] = useState(null)
+    const [burst, setBurst] = useState(0)
+    const drag = useRef(null)
+    const last = stops.length - 1
+    // The top-level state only means "settled at the highest stop". Reaching
+    // it is not enough to celebrate: the thumb can pass over the top during a
+    // free drag. `celebrate` is bumped by the deck only when the highest stop
+    // is actually committed (released on, or selected by keyboard).
+    const atTop = last > 0 && value === last
+    const seenCelebrate = useRef(celebrate)
+    const lastRoute = useRef(routeKey)
+    const fraction = dragFraction !== null ? dragFraction : fractionOfIndex(value, stops.length)
+    const current = stops[Math.max(0, Math.min(last, value))]
+
+    useEffect(() => {
+      if (lastRoute.current !== routeKey) {
+        lastRoute.current = routeKey
+        seenCelebrate.current = celebrate
+        setBurst(0)
+        return undefined
+      }
+      // Leaving the highest stop (dragging down, a key press, a revert) ends
+      // the celebration at once instead of letting it linger at another stop.
+      if (!atTop) {
+        setBurst(0)
+        return undefined
+      }
+      if (celebrate === seenCelebrate.current) return undefined
+      seenCelebrate.current = celebrate
+      setBurst((count) => count + 1)
+      const timer = setTimeout(() => { setBurst(0) }, BURST_MS)
+      return () => clearTimeout(timer)
+    }, [celebrate, routeKey, atTop])
+
+    const fractionAt = (clientX) => {
       const el = trackRef.current
-      if (el === null || el === undefined) return value
+      if (el === null || el === undefined || typeof el.getBoundingClientRect !== 'function') return fractionOfIndex(value, stops.length)
       const rect = el.getBoundingClientRect()
-      const inset = rect.width <= 0 ? 0 : Math.min(rect.width / 2, 8)
+      // Must match --dsh-rs-inset (the thumb radius) in the stylesheet: the
+      // thumb centre travels between inset and width - inset, so the pointer
+      // stays exactly under the thumb centre at both ends.
+      const inset = rect.width <= 0 ? 0 : Math.min(rect.width / 2, 14)
       const usable = Math.max(1, rect.width - inset * 2)
-      return indexFromFraction((clientX - rect.left - inset) / usable, stops.length)
+      const raw = (clientX - rect.left - inset) / usable
+      return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0
     }
 
     const onPointerDown = (event) => {
@@ -111,39 +169,38 @@ export function createSliderPlugin(React, require, core) {
       // the slider until the button is released.
       event.preventDefault()
       event.stopPropagation()
-      // A pressed slider takes keyboard focus like a native range input, so
-      // arrow keys work straight after a click or drag.
+      // A pressed slider takes keyboard focus like a native range input.
       try { event.currentTarget.focus?.({ preventScroll: true }) } catch {}
-      const next = indexAt(event.clientX)
-      // Remember where the drag started: the commit is a no-op when the
-      // pointer is released back on that same stop.
-      drag.current = { pointerId: event.pointerId, index: next, start: value }
+      const f = fractionAt(event.clientX)
+      const next = indexFromFraction(f, stops.length)
+      drag.current = { pointerId: event.pointerId, index: next, start: value, fraction: f }
       try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch {}
       setDragging(true)
+      setDragFraction(f)
       if (next !== value) onChange(next)
     }
     const onPointerMove = (event) => {
       if (drag.current === null || drag.current.pointerId !== event.pointerId) return
-      const next = indexAt(event.clientX)
+      // Free movement: the thumb tracks the pointer continuously; only the
+      // previewed level name follows the nearest stop.
+      const f = fractionAt(event.clientX)
+      drag.current.fraction = f
+      setDragFraction(f)
+      const next = indexFromFraction(f, stops.length)
       if (next !== drag.current.index) {
         drag.current.index = next
         if (next !== value) onChange(next)
       }
     }
-    const endDrag = (event) => {
+    const finishDrag = (event, cancelled) => {
       if (drag.current === null || drag.current.pointerId !== event.pointerId) return
       const { index, start } = drag.current
       drag.current = null
       try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch {}
       setDragging(false)
-      onCommit(index, start)
-    }
-    const cancelDrag = (event) => {
-      if (drag.current === null || drag.current.pointerId !== event.pointerId) return
-      drag.current = null
-      try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch {}
-      setDragging(false)
-      onCancel()
+      setDragFraction(null)
+      if (cancelled) onCancel()
+      else onCommit(index, start)
     }
 
     const onKeyDown = (event) => {
@@ -155,9 +212,14 @@ export function createSliderPlugin(React, require, core) {
       if (next !== value) { onChange(next); onCommit(next, value) }
     }
 
+    const classes = ROOT + '-track'
+      + (dragging ? ' is-dragging' : '')
+      + (atTop ? ' is-top' : '')
+      + (burst > 0 ? ' is-burst' : '')
+
     return h('div', {
       ref: trackRef,
-      className: ROOT + '-track' + (dragging ? ' ' + ROOT + '-dragging' : ''),
+      className: classes,
       role: 'slider',
       tabIndex: disabled ? -1 : 0,
       'aria-label': copy.sliderAria,
@@ -167,11 +229,15 @@ export function createSliderPlugin(React, require, core) {
       'aria-valuenow': value,
       'aria-valuetext': copy.valuetext(current?.name ?? ''),
       'aria-disabled': disabled ? 'true' : undefined,
+      title: copy.hint,
       'data-dsh-rs-track': '',
+      'data-dsh-rs-dragging': dragging ? 'true' : undefined,
+      'data-dsh-rs-burst': burst > 0 ? 'true' : undefined,
+      'data-dsh-rs-fraction': Number(fraction.toFixed(4)),
       onPointerDown,
       onPointerMove,
-      onPointerUp: endDrag,
-      onPointerCancel: cancelDrag,
+      onPointerUp: (event) => finishDrag(event, false),
+      onPointerCancel: (event) => finishDrag(event, true),
       onKeyDown,
       onMouseDown: (event) => { event.preventDefault(); event.stopPropagation() },
     },
@@ -179,29 +245,66 @@ export function createSliderPlugin(React, require, core) {
       h('span', {
         className: ROOT + '-fill',
         'aria-hidden': 'true',
-        style: { width: 'calc((100% - 2 * var(--dsh-rs-inset)) * ' + Number(fraction.toFixed(4)) + ')' },
+        style: { width: 'calc(' + pointLeft(fraction) + ' + var(--dsh-rs-thumb-r, 14px))' },
       }),
       h('span', { className: ROOT + '-ticks', 'aria-hidden': 'true' },
-        stops.map((stop, i) => h('span', {
-          key: stop.id,
-          className: ROOT + '-tick' + (i <= value ? ' ' + ROOT + '-tick-on' : ''),
-          style: { left: pointLeft(fractionOfIndex(i, stops.length)) },
-        }))),
+        stops.map((stop, i) => {
+          // A dot is lit when the coloured fill covers it. While the thumb is
+          // dragged freely between stops this follows the fill edge, not the
+          // previewed stop, so no white dot ever lands on the neutral rail.
+          const lit = fractionOfIndex(i, stops.length) <= fraction + 1e-6
+          return h('span', {
+            key: stop.id,
+            className: ROOT + '-tick' + (lit ? ' ' + ROOT + '-tick-on' : ''),
+            'data-dsh-rs-tick': '',
+            'data-dsh-rs-tick-on': lit ? 'true' : 'false',
+            style: { left: pointLeft(fractionOfIndex(i, stops.length)) },
+          })
+        })),
+      burst > 0
+        ? h('span', { className: ROOT + '-sparks', 'aria-hidden': 'true', 'data-dsh-rs-sparks': '' },
+            SPARKS.map((spark, i) => h('span', {
+              key: i,
+              className: ROOT + '-spark',
+              style: {
+                '--dsh-rs-spark-x': spark.x + '%',
+                '--dsh-rs-spark-y': spark.y + '%',
+                '--dsh-rs-spark-dx': spark.dx + 'px',
+                '--dsh-rs-spark-dy': spark.dy + 'px',
+                '--dsh-rs-spark-delay': spark.delay + 'ms',
+                '--dsh-rs-spark-scale': String(spark.scale),
+              },
+            })))
+        : null,
       h('span', {
         className: ROOT + '-thumb',
         'aria-hidden': 'true',
         style: { left: pointLeft(fraction) },
-      }))
+      }, atTop ? '∞' : ''),
+    )
+  }
+
+  /** Tiny external store carrying the pending "disable teamwork?" request. */
+  function makeTeamConfirmStore() {
+    let request = null
+    const listeners = new Set()
+    const emit = () => { for (const fn of [...listeners]) fn() }
+    return {
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+      get() { return request },
+      open(next) { request = next; emit() },
+      close() { if (request !== null) { request = null; emit() } },
+    }
   }
 
   /**
-   * Build the composer control for one client context. Returns the React
-   * component registered into `conversation.input.right`.
+   * Build the deck rendered inside the shipped model picker's root pane.
+   * Returns the React component.
    */
-  function makeControl(ctx, ports) {
+  function makeDeck(ctx, ports, teamStore) {
     const catalog = makeCatalogSource(ports.readCatalog)
 
-    function ReasoningSlider(props) {
+    function ReasoningDeck(props) {
       const { copy } = useLocale(ctx)
       const sessionId = props.sessionId === undefined ? undefined : String(props.sessionId)
       const catalogState = useSyncExternalStore(
@@ -209,9 +312,17 @@ export function createSliderPlugin(React, require, core) {
         () => catalog.get(),
         () => catalog.get(),
       )
-      const projectedRaw = typeof props.useProjection === 'function'
-        ? props.useProjection('modelSelection', value => value ?? null)
-        : undefined
+      const useProjection = typeof props.useProjection === 'function' ? props.useProjection : null
+      const projectedRaw = useProjection !== null ? useProjection('modelSelection', value => value ?? null) : undefined
+      const teamMode = useProjection !== null ? useProjection('agentTeam', value => value ?? null) : undefined
+      // The shipped picker hides the teamwork option inside subagent sessions.
+      const addressedChild = typeof props.useSession === 'function'
+        ? props.useSession(snapshot => snapshot?.subagent !== null && snapshot?.subagent !== undefined)
+        : false
+      const listedChild = typeof props.useSessions === 'function'
+        ? props.useSessions(state => state?.byId?.[sessionId]?.origin === 'subagent')
+        : false
+
       const recorded = useMemo(() => selectionFromProjection(projectedRaw), [projectedRaw])
       // Ordinary sessions with no recorded selection yet use the Host's
       // default selection from the catalog; local subagent children do not.
@@ -221,47 +332,32 @@ export function createSliderPlugin(React, require, core) {
         return normalizeSelection(catalogState.value?.default)
       }, [recorded, catalogState.value, sessionId])
       const projected = recorded ?? fallbackDefault
+
       // A live preview while dragging; kept after a successful save until the
       // durable projection catches up, so the thumb never flicks back.
-      const [preview, setPreview] = useState(null) // { index, key }
+      const [preview, setPreview] = useState(null) // { index, key, saved }
+      // Bumped whenever the highest stop is committed; the track celebrates.
+      const [celebrate, setCelebrate] = useState(0)
       const [pending, setPending] = useState(null) // selection being saved
-      const [failure, setFailure] = useState(null) // { message, retryIndex }
-      const [toast, setToast] = useState(null)
-      // Fixed-viewport placement for the failure notice, measured from the
-      // control so it never leaves the screen (the composer may sit in a
-      // narrow panel or a phone viewport).
-      const [toastPos, setToastPos] = useState(null)
+      const [failure, setFailure] = useState(null) // { message, retryIndex, fromIndex }
+      const [teamPending, setTeamPending] = useState(false)
+      const [teamError, setTeamError] = useState(null)
+      // Optimistic switch position while a save is in flight; null means the
+      // durable agentTeam projection is shown.
+      const [teamOptimistic, setTeamOptimistic] = useState(null)
       const generation = useRef(0)
       const trackRef = useRef(null)
+      const switchRef = useRef(null)
       const rootRef = useRef(null)
-      const toastRef = useRef(null)
       const mounted = useRef(true)
       const projectionAtSubmit = useRef(undefined)
+      const copyRef = useRef(copy)
+      copyRef.current = copy
+      const propsRef = useRef(props)
+      propsRef.current = props
       useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
-      useLayoutEffect(() => {
-        if (toast === null) { setToastPos(null); return }
-        const root = rootRef.current
-        const el = toastRef.current
-        if (root === null || el === null || typeof window === 'undefined' || typeof window.innerWidth !== 'number') return
-        const measure = () => {
-          const r = root.getBoundingClientRect()
-          const vw = window.innerWidth
-          const vh = window.innerHeight
-          const width = Math.max(120, Math.min(360, vw - 24))
-          const left = Math.max(12, Math.min(vw - width - 12, r.left + r.width / 2 - width / 2))
-          const box = el.getBoundingClientRect()
-          const height = Number.isFinite(box.height) && box.height > 0 ? box.height : 40
-          // Above the control when there is room, otherwise below it.
-          if (r.top - 8 - height >= 8) setToastPos({ left: Math.round(left), bottom: Math.round(vh - r.top + 8), maxWidth: width })
-          else setToastPos({ left: Math.round(left), top: Math.round(r.bottom + 8), maxWidth: width })
-        }
-        measure()
-        window.addEventListener?.('resize', measure)
-        return () => { window.removeEventListener?.('resize', measure) }
-      }, [toast])
-
-      // Load the catalog on mount; a Host-side model change refreshes it.
+      // Load the catalog when the deck mounts; a Host-side model change refreshes it.
       useEffect(() => {
         if (sessionId === undefined) return
         void catalog.load()
@@ -269,6 +365,53 @@ export function createSliderPlugin(React, require, core) {
       useEffect(() => {
         if (typeof ports.subscribeCatalog !== 'function') return
         return ports.subscribeCatalog(() => { void catalog.load(true) })
+      }, [])
+
+      // Mark the shipped menu surface as our root pane and own the keyboard
+      // walk over its rows (the shipped walk would land on the hidden native
+      // effort row). The model list pane is not marked and keeps its own keys.
+      useLayoutEffect(() => {
+        const root = rootRef.current
+        const menu = root !== null && root !== undefined && typeof root.closest === 'function' ? root.closest('[data-model-menu]') : null
+        if (menu === null || typeof menu.addEventListener !== 'function') return undefined
+        menu.setAttribute('data-dsh-rs-panel', 'root')
+        const onKeyDownCapture = (event) => {
+          if (event.isComposing === true) return
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          const track = trackRef.current
+          const sw = switchRef.current
+          const model = typeof menu.querySelector === 'function' ? menu.querySelector(':scope > button[role="menuitem"]:has([data-provider-id])') : null
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (active === track) return // the slider handles its own arrows
+            const order = [model, track, sw].filter(el => el && el.disabled !== true && el.tabIndex !== -1)
+            if (!order.includes(active)) return // trigger or elsewhere: leave it to the shipped handler
+            event.preventDefault()
+            event.stopPropagation()
+            const step = event.key === 'ArrowDown' ? 1 : -1
+            order[(order.indexOf(active) + step + order.length) % order.length]?.focus?.()
+            return
+          }
+          if (event.key === 'Tab') {
+            if (active === track) {
+              event.preventDefault()
+              event.stopPropagation()
+              if (event.shiftKey) model?.focus?.()
+              else (sw && sw.disabled !== true && sw.tabIndex !== -1 ? sw : model)?.focus?.()
+              return
+            }
+            if (active === sw) {
+              event.preventDefault()
+              event.stopPropagation()
+              if (event.shiftKey) track?.focus?.()
+              else propsRef.current.dismiss?.()
+            }
+          }
+        }
+        menu.addEventListener('keydown', onKeyDownCapture, true)
+        return () => {
+          menu.removeEventListener('keydown', onKeyDownCapture, true)
+          menu.removeAttribute('data-dsh-rs-panel')
+        }
       }, [])
 
       const groups = catalogState.value?.groups
@@ -285,15 +428,13 @@ export function createSliderPlugin(React, require, core) {
       }, [ladder, inEffectEffort, recorded])
 
       const routeKey = projected === null ? '' : projected.provider + '\u0000' + projected.model
-      // The complete selection the Host projection currently reports, as a
-      // string: identity of the object is not reliable across snapshots.
       const projectedKey = projected === null ? '' : routeKey + '\u0000' + (projected.reasoningEffort ?? '')
 
       // A new route or session drops every transient value from the old one,
       // and any save still in flight for the old route is no longer ours.
       useEffect(() => {
         generation.current += 1
-        setPreview(null); setPending(null); setFailure(null); setToast(null)
+        setPreview(null); setPending(null); setFailure(null); setTeamError(null)
       }, [routeKey, sessionId])
 
       // Once the Host projection has moved past the value recorded at submit,
@@ -305,24 +446,11 @@ export function createSliderPlugin(React, require, core) {
         })
       }, [projectedKey])
 
-      const shownIndex = preview !== null && preview.key === routeKey
-        ? preview.index
-        : settled.value
+      const shownIndex = preview !== null && preview.key === routeKey ? preview.index : settled.value
       const shownStop = ladder.stops[Math.max(0, Math.min(ladder.stops.length - 1, shownIndex))]
       const saving = pending !== null
-      const locked = props.locked === true || sessionId === undefined
+      const locked = props.locked === true
       const usable = !locked && ladder.stops.length > 1
-
-      const report = useCallback((message, retryIndex, fromIndex) => {
-        setFailure({ message, retryIndex: retryIndex === undefined ? null : retryIndex, fromIndex })
-        setToast({ seq: Date.now() + Math.random(), text: message })
-      }, [])
-
-      // The save-failure path builds its message from the copy that was active
-      // when it started; keep a ref to the latest so a language switch during
-      // a pending save reports in the language the user is looking at now.
-      const copyRef = useRef(copy)
-      copyRef.current = copy
 
       const commit = useCallback((index, fromIndex) => {
         if (projected === null) return
@@ -331,10 +459,10 @@ export function createSliderPlugin(React, require, core) {
           setPreview(null)
           return
         }
-        // Releasing on the stop the interaction started from changes nothing:
-        // nothing is sent and no notice is shown. Compare with `fromIndex`
-        // (the thumb's value when the drag or keypress began), not with the
-        // durable projection, which may still lag behind an accepted change.
+        // Releasing on the stop the interaction started from changes nothing.
+        // Compare with `fromIndex` (the thumb's value when the drag or keypress
+        // began), not with the durable projection, which may lag behind an
+        // accepted change.
         if (index === fromIndex) {
           setPreview((current) => current !== null && current.saved ? current : null)
           setFailure(null)
@@ -344,7 +472,6 @@ export function createSliderPlugin(React, require, core) {
         projectionAtSubmit.current = projectedKey
         setPending(next.value)
         setFailure(null)
-        setToast(null)
         Promise.resolve().then(() => ports.select(sessionId, next.value)).then((result) => {
           if (!mounted.current || mine !== generation.current) return
           setPending(null)
@@ -356,7 +483,10 @@ export function createSliderPlugin(React, require, core) {
           if (result !== null && typeof result === 'object' && result.ok === true) {
             setPreview({ index, key: routeKey, saved: true })
             setFailure(null)
-            setToast(null)
+            // The Host accepted the highest stop: celebrate briefly. Not on a
+            // release that lands back on the same stop, not on load, not when
+            // the model changes underneath the thumb, and not on failure.
+            if (ladder.stops.length > 1 && index === ladder.stops.length - 1) setCelebrate((count) => count + 1)
             return
           }
           const error = result !== null && typeof result === 'object' ? result.error : undefined
@@ -365,13 +495,13 @@ export function createSliderPlugin(React, require, core) {
           setPreview(null)
           const now = copyRef.current
           // The Host refused the effort this browser believed the model
-          // offers: the catalog in hand is stale. Reload it so the stops
-          // catch up with the provider instead of failing again on retry.
+          // offers: the catalog in hand is stale. Reload it so the stops catch
+          // up with the provider instead of failing again on retry.
           const refused = code === 'session/model-unavailable' || /does not support reasoning effort|UNSUPPORTED_REASONING_EFFORT/i.test(detail)
           const message = code === 'session/writer-held' ? now.failedInUse
             : refused ? now.failedRefused
             : now.failedGeneric
-          report(message, index, fromIndex)
+          setFailure({ message, retryIndex: index, fromIndex })
           try { console.warn('[reasoning-slider] the Host refused the effort change:', code ?? '', detail) } catch {}
           if (refused || code === undefined) void catalog.load(true)
         }).catch((error) => {
@@ -379,9 +509,65 @@ export function createSliderPlugin(React, require, core) {
           setPending(null)
           setPreview(null)
           try { console.warn('[reasoning-slider] the effort change did not reach the Host:', error) } catch {}
-          report(copyRef.current.failedTransport, index, fromIndex)
+          setFailure({ message: copyRef.current.failedTransport, retryIndex: index, fromIndex })
         })
-      }, [projected, ladder, settled, sessionId, report, projectedKey, routeKey])
+      }, [projected, ladder, settled, sessionId, projectedKey, routeKey])
+
+      const onPreview = useCallback((index) => {
+        if (projected === null) return
+        setPreview({ index, key: routeKey, saved: false })
+      }, [projected, routeKey])
+
+      const teamVisible = teamMode !== undefined && teamMode !== null && !addressedChild && !listedChild
+      const teamEnabled = teamOptimistic ?? (teamMode?.enabled === true)
+      const teamLocked = locked || props.locked === true
+
+      const reportTeamFailure = useCallback((message) => {
+        const report = propsRef.current.reportFailure
+        if (typeof report === 'function') {
+          try { report(message); return } catch {}
+        }
+        setTeamError(message)
+      }, [])
+
+      const applyTeam = useCallback((enabled) => {
+        if (teamPending) return
+        setTeamPending(true)
+        setTeamError(null)
+        // Flip at once; a failure puts the switch back on the durable value.
+        setTeamOptimistic(enabled)
+        Promise.resolve().then(() => ports.setTeam(sessionId, enabled)).then((result) => {
+          if (!mounted.current) return
+          if (result !== null && typeof result === 'object' && result.ok === true) return
+          setTeamOptimistic(null)
+          const detail = result?.error?.message ?? result?.error?.code ?? ''
+          reportTeamFailure(copyRef.current.teamFailed.replace('{message}', String(detail)))
+        }).catch((error) => {
+          if (!mounted.current) return
+          setTeamOptimistic(null)
+          reportTeamFailure(copyRef.current.teamFailed.replace('{message}', error instanceof Error ? error.message : String(error)))
+        }).finally(() => {
+          if (!mounted.current) return
+          setTeamPending(false)
+          setTeamOptimistic(null)
+        })
+      }, [teamPending, sessionId, reportTeamFailure])
+
+      const onToggleTeam = () => {
+        if (!teamVisible || teamPending || teamLocked) return
+        const next = !teamEnabled
+        if (!next) {
+          // Same guard as the shipped pane: turning teamwork off mid-session
+          // asks first.
+          const lastUsed = projectedRaw !== null && typeof projectedRaw === 'object' ? projectedRaw.lastUsed : null
+          if (lastUsed !== null && lastUsed !== undefined) {
+            propsRef.current.dismiss?.()
+            teamStore.open({ sessionId })
+            return
+          }
+        }
+        applyTeam(next)
+      }
 
       if (sessionId === undefined) return null
 
@@ -390,167 +576,455 @@ export function createSliderPlugin(React, require, core) {
       const unsupported = ladder.stops.length === 0 && (catalogState.status === 'ready' || catalogState.status === 'error')
       const loading = catalogState.status === 'loading' || catalogState.status === 'idle'
       const singleLevel = ladder.stops.length === 1
-      const title = unsupported ? copy.unsupported
-        : singleLevel ? copy.singleLevel
-        : failure !== null ? failure.message
-        : copy.hint
+      // While the Host applies a change the new level is already named in the
+      // header (with a small busy indicator); a spinner instead of the name
+      // would make the slider look empty for a moment on every save. While the
+      // catalog is still loading, keep naming the level in effect.
+      const levelText = label !== '' ? label : '—'
 
-      const onPreview = (index) => {
-        if (projected === null) return
-        setPreview({ index, key: routeKey, saved: false })
-      }
-
-      return h('div', { ref: rootRef, className: ROOT + '-root', 'data-dsh-reasoning-slider': '', 'data-dsh-rs-alert': toast !== null ? 'true' : undefined },
-        h('div', {
-          className: ROOT + '-control',
-          'data-dsh-rs-state': saving ? 'saving' : unsupported ? 'unsupported' : 'ready',
-          'data-dsh-rs-explicit': settled.explicit ? 'true' : 'false',
-        },
-          h('span', { className: ROOT + '-label', 'aria-hidden': 'true' }, copy.label),
+      return h('div', {
+        ref: rootRef,
+        className: ROOT + '-deck',
+        'data-dsh-rs-deck': '',
+        'data-dsh-rs-state': saving ? 'saving' : unsupported ? 'unsupported' : loading ? 'loading' : 'ready',
+        'data-dsh-rs-explicit': settled.explicit ? 'true' : 'false',
+      },
+        h('div', { className: ROOT + '-level' },
+          h('span', { className: ROOT + '-level-label', 'aria-hidden': 'true' }, copy.levelLabel),
+          h('span', { className: ROOT + '-level-value', 'data-dsh-rs-value': '', 'aria-hidden': 'true' },
+            saving ? h('span', { className: ROOT + '-spinner', 'aria-hidden': 'true' }) : null,
+            h('span', { className: ROOT + '-level-name' }, levelText)),
+        ),
+        h('div', { className: ROOT + '-slider-block' },
           ladder.stops.length > 0
             ? h(Track, {
                 stops: ladder.stops,
                 value: shownIndex,
                 disabled,
                 copy,
+                routeKey,
+                celebrate,
                 trackRef,
                 onChange: onPreview,
                 onCommit: commit,
                 onCancel: () => { setPreview((current) => current !== null && current.saved ? current : null) },
               })
-            : h('span', {
-                className: ROOT + '-empty',
-                role: 'status',
-                title: unsupported ? copy.unsupported : loading ? copy.unavailable : copy.unsupported,
-              }, unsupported ? '—' : '…'),
-          h('span', { className: ROOT + '-value', 'aria-hidden': 'true', 'data-dsh-rs-value': '' },
-            saving
-              ? [h('span', { key: 'spinner', className: ROOT + '-spinner', 'aria-hidden': 'true' }), h('span', { key: 'text', className: ROOT + '-pending' }, copy.pending)]
-              : label),
-          h('span', { className: ROOT + '-sr', role: 'status', 'aria-live': 'polite' }, saving ? copy.pending : (unsupported ? copy.unsupported : singleLevel ? copy.singleLevel : '')),
-          h('span', { className: ROOT + '-tooltip', role: 'tooltip' }, title),
+            : h('div', { className: ROOT + '-placeholder', role: 'status' }, unsupported ? copy.unsupported : copy.unavailable),
         ),
-        toast !== null
-          ? h('div', {
-              ref: toastRef,
-              className: ROOT + '-toast' + (toastPos === null ? '' : ' ' + ROOT + '-toast-fixed'),
-              role: 'alert',
-              style: toastPos === null ? undefined : {
-                left: toastPos.left + 'px',
-                maxWidth: toastPos.maxWidth + 'px',
-                ...(toastPos.top !== undefined ? { top: toastPos.top + 'px', bottom: 'auto' } : { bottom: toastPos.bottom + 'px', top: 'auto' }),
-              },
-            },
-              h('span', { className: ROOT + '-toast-text' }, toast.text),
-              failure?.retryIndex !== null && failure?.retryIndex !== undefined
+        h('span', { className: ROOT + '-sr', role: 'status', 'aria-live': 'polite' },
+          saving ? copy.pending : unsupported ? copy.unsupported : singleLevel ? copy.singleLevel : ''),
+        teamVisible
+          ? h('div', { className: ROOT + '-team' },
+              h('span', { className: ROOT + '-team-label' }, copy.team),
+              h('button', {
+                ref: switchRef,
+                type: 'button',
+                role: 'switch',
+                className: ROOT + '-switch',
+                'aria-checked': teamEnabled ? 'true' : 'false',
+                'aria-label': copy.team,
+                title: copy.team,
+                disabled: teamPending || teamLocked,
+                'data-dsh-rs-team': '',
+                'data-dsh-rs-team-pending': teamPending ? 'true' : undefined,
+                onClick: onToggleTeam,
+              }, h('span', { className: ROOT + '-switch-thumb', 'aria-hidden': 'true' })),
+            )
+          : null,
+        failure !== null
+          ? h('div', { className: ROOT + '-notice', role: 'alert' },
+              h('span', { className: ROOT + '-notice-text' }, failure.message),
+              failure.retryIndex !== null && failure.retryIndex !== undefined
                 ? h('button', {
                     type: 'button',
                     className: ROOT + '-retry',
-                    onClick: () => { const { retryIndex, fromIndex } = failure; setToast(null); commit(retryIndex, fromIndex ?? settled.value) },
+                    onClick: () => { const { retryIndex, fromIndex } = failure; setFailure(null); commit(retryIndex, fromIndex ?? settled.value) },
                   }, copy.retry)
                 : null,
               h('button', {
                 type: 'button',
                 className: ROOT + '-dismiss',
                 'aria-label': copy.dismiss,
-                onClick: () => { setToast(null); setFailure(null) },
+                onClick: () => { setFailure(null) },
+              }, '×'))
+          : null,
+        teamError !== null && failure === null
+          ? h('div', { className: ROOT + '-notice', role: 'alert' },
+              h('span', { className: ROOT + '-notice-text' }, teamError),
+              h('button', {
+                type: 'button',
+                className: ROOT + '-dismiss',
+                'aria-label': copy.dismiss,
+                onClick: () => { setTeamError(null) },
               }, '×'))
           : null,
       )
     }
-    ReasoningSlider.displayName = 'ReasoningSlider'
-    return ReasoningSlider
+    ReasoningDeck.displayName = 'ReasoningDeck'
+    return ReasoningDeck
+  }
+
+  /**
+   * Confirmation dialog for turning agent teamwork off mid-conversation. It
+   * lives in `shell.overlay` so it survives the picker closing underneath it.
+   */
+  function makeTeamOverlay(ctx, ports, teamStore) {
+    function TeamConfirmOverlay() {
+      const { copy } = useLocale(ctx)
+      const request = useSyncExternalStore(
+        (listener) => teamStore.subscribe(listener),
+        () => teamStore.get(),
+        () => null,
+      )
+      const [state, setState] = useState({ kind: 'ready' })
+      const mounted = useRef(true)
+      useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+      const copyRef = useRef(copy)
+      copyRef.current = copy
+      const cancel = useCallback(() => {
+        if (state.kind === 'saving') return
+        teamStore.close()
+        setState({ kind: 'ready' })
+      }, [state.kind])
+      const confirm = useCallback(() => {
+        if (state.kind === 'saving' || request === null) return
+        const sessionId = request.sessionId
+        setState({ kind: 'saving' })
+        Promise.resolve().then(() => ports.setTeam(sessionId, false)).then((result) => {
+          if (!mounted.current) return
+          if (result !== null && typeof result === 'object' && result.ok === true) {
+            teamStore.close()
+            setState({ kind: 'ready' })
+            return
+          }
+          const detail = result?.error?.message ?? result?.error?.code ?? ''
+          setState({ kind: 'failed', message: String(detail) })
+        }).catch((error) => {
+          if (!mounted.current) return
+          setState({ kind: 'failed', message: error instanceof Error ? error.message : String(error) })
+        })
+      }, [state.kind, request])
+      // Reset the form each time a new request opens.
+      const requestId = request === null ? null : request.sessionId
+      useEffect(() => { setState({ kind: 'ready' }) }, [requestId])
+      useEffect(() => {
+        if (request === null || typeof document === 'undefined') return undefined
+        const onKey = (event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel() } }
+        document.addEventListener('keydown', onKey, true)
+        return () => document.removeEventListener('keydown', onKey, true)
+      }, [request, cancel])
+      if (request === null || typeof document === 'undefined') return null
+      const saving = state.kind === 'saving'
+      const titleId = ROOT + '-team-dialog-title'
+      const descId = ROOT + '-team-dialog-desc'
+      const node = h('div', {
+        className: ROOT + '-dialog-layer',
+        'data-dsh-rs-team-dialog': '',
+        onMouseDown: (event) => { if (event.target === event.currentTarget) cancel() },
+      },
+        h('div', {
+          className: ROOT + '-dialog',
+          role: 'alertdialog',
+          'aria-modal': 'true',
+          'aria-labelledby': titleId,
+          'aria-describedby': descId,
+          'data-dsh-rs-dialog-state': state.kind,
+        },
+          h('div', { className: ROOT + '-dialog-title', id: titleId }, copy.teamDisableTitle),
+          h('div', { className: ROOT + '-dialog-copy', id: descId },
+            h('p', null, copy.teamDisableDescription),
+            h('p', null, copy.teamDisableWarning)),
+          state.kind === 'failed'
+            ? h('p', { role: 'alert', className: ROOT + '-dialog-error' }, copy.teamFailed.replace('{message}', state.message))
+            : null,
+          h('div', { className: ROOT + '-dialog-actions' },
+            h('button', { type: 'button', className: ROOT + '-btn', disabled: saving, autoFocus: true, onClick: cancel }, copy.teamDisableCancel),
+            h('button', { type: 'button', className: ROOT + '-btn ' + ROOT + '-btn-primary', disabled: saving, onClick: confirm }, saving ? copy.pending : copy.teamDisableConfirm)),
+        ),
+      )
+      let render = null
+      try { render = typeof require === 'function' ? require('react-dom') : null } catch {}
+      return render !== null && typeof render?.createPortal === 'function' ? render.createPortal(node, document.body) : node
+    }
+    TeamConfirmOverlay.displayName = 'TeamConfirmOverlay'
+    return TeamConfirmOverlay
   }
 
   const STYLE = `
-.${ROOT}-root { position: relative; display: inline-flex; align-items: center; min-width: 0; }
-.${ROOT}-control {
-  position: relative; display: inline-flex; align-items: center; gap: 6px;
-  height: 28px; padding: 0 8px; border-radius: var(--dsw-radius-sm, 8px);
-  color: var(--dsw-alias-label-secondary, #8a8f98);
-  font-size: 13px; line-height: 20px; font-weight: 400;
-  white-space: nowrap; user-select: none; min-width: 0;
-  outline: none;
+/* ---------- the picker root pane becomes the reasoning deck ---------- */
+[data-model-menu][data-dsh-rs-panel="root"] {
+  /* Alias tokens carry the panel surfaces and text so they follow the
+     appearance switch. The reference's purple pill has no alias token, so the
+     fill uses the theme's static violet palette: a medium violet that keeps
+     white dots readable at the left, deepening toward the right. */
+  --dsh-rs-accent-a: var(--dsw-static-violet-600, #7c3aed);
+  --dsh-rs-accent-b: color-mix(in srgb, var(--dsw-static-violet-600, #7c3aed) 62%, var(--dsw-static-neutral-bluish-1000, #0f1115));
+  --dsh-rs-on-fill: var(--dsw-alias-label-on-color, #ffffff);
+  --dsh-rs-thumb-face: var(--dsw-static-neutral-bluish-00, #ffffff);
+  --dsh-rs-thumb-ink: var(--dsw-static-neutral-bluish-1000, #0f1115);
+  box-sizing: border-box;
+  width: min(320px, 100vw - 24px);
+  min-width: min(300px, 100vw - 24px);
+  max-width: min(340px, 100vw - 24px);
+  padding: 14px 16px 12px;
+  gap: 0;
+  border-radius: var(--dsw-radius-lg, 16px);
+  align-items: stretch;
 }
-.${ROOT}-control:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12)); }
-.${ROOT}-control:has(.${ROOT}-track:focus-visible) {
-  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4b8bf5));
+[data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-deck { display: contents; }
+[data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-level { order: 1; }
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) { order: 2; }
+[data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-slider-block { order: 3; }
+[data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-team { order: 4; }
+[data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-notice { order: 5; }
+[data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-sr { order: 6; }
+/* The native reasoning-level row (the old selector) is replaced by the slider,
+   and the shipped teamwork summary row is replaced by the inline switch. */
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:not(:has([data-provider-id])) { display: none !important; }
+[data-model-menu][data-dsh-rs-panel="root"] [data-model-menu-pane="agent-team"] { display: none !important; }
+
+/* the shipped model row, restyled as the centred model name */
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) {
+  box-sizing: border-box; width: 100%; height: 36px; padding: 0 8px; margin: 2px 0 0;
+  display: flex; align-items: center; justify-content: center; gap: 2px;
+  background: transparent; border: none; border-radius: var(--dsw-radius-sm, 8px);
+  color: var(--dsw-alias-label-primary, #f9fafb);
+  font-family: inherit; font-size: 15px; line-height: 22px; font-weight: 500; letter-spacing: 0;
+  text-align: center; cursor: pointer; outline: none; min-width: 0;
 }
-.${ROOT}-control[data-dsh-rs-state="saving"] { opacity: 0.75; }
-.${ROOT}-control[data-dsh-rs-explicit="true"] .${ROOT}-value { color: var(--dsw-alias-label-primary, #e6e8eb); }
-.${ROOT}-label { flex: 0 0 auto; }
-/* The value column has one reserved width for every stop name and for the
-   applying notice, so the chip, its track and the thumb never shift when the
-   caption changes during a drag or while a save is in flight. */
-.${ROOT}-value {
-  flex: 0 0 auto; position: relative; display: inline-flex; align-items: center;
-  width: var(--dsh-rs-value-width, 6.5em); overflow: hidden;
-  color: var(--dsw-alias-label-secondary, #8a8f98); font-variant-numeric: tabular-nums;
-  /* The width above is a minimum reservation; a stop name longer than it may
-     grow the column rather than being cut off. */
-  min-width: var(--dsh-rs-value-width, 6.5em); width: auto;
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) > span:first-child { display: none; }
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) > span:nth-child(2) {
+  flex: 0 1 auto; min-width: 0; color: inherit; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.${ROOT}-pending { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.${ROOT}-empty { display: inline-flex; align-items: center; justify-content: center; min-width: 84px; height: 16px; color: var(--dsw-alias-label-tertiary, #6b7079); }
-.${ROOT}-track {
-  --dsh-rs-inset: 8px;
-  position: relative; flex: 0 0 auto; width: 104px; height: 28px; cursor: pointer;
-  touch-action: none; outline: none;
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) > svg {
+  flex: none; width: 15px; height: 15px; color: var(--dsw-alias-label-tertiary, #adb2b8);
 }
-.${ROOT}-track[aria-disabled="true"] { cursor: default; opacity: 0.55; }
-.${ROOT}-rail, .${ROOT}-fill { position: absolute; top: 50%; height: 4px; margin-top: -2px; border-radius: 999px; pointer-events: none; }
-.${ROOT}-rail { left: var(--dsh-rs-inset); right: var(--dsh-rs-inset); background: var(--dsw-alias-border-l2, rgba(127,127,127,0.35)); }
-.${ROOT}-fill { left: var(--dsh-rs-inset); background: var(--dsw-alias-brand-primary, #4b8bf5); }
-.${ROOT}-ticks { position: absolute; inset: 0; pointer-events: none; }
-.${ROOT}-tick { position: absolute; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: var(--dsw-alias-border-l2, rgba(127,127,127,0.5)); }
-.${ROOT}-tick-on { background: var(--dsw-alias-brand-primary, #4b8bf5); }
-.${ROOT}-thumb {
-  position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
-  background: var(--dsw-alias-brand-primary, #4b8bf5);
-  box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-1, #ffffff);
-  transition: transform 90ms ease; pointer-events: none;
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]):hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12));
 }
-.${ROOT}-track:hover .${ROOT}-thumb, .${ROOT}-dragging .${ROOT}-thumb { transform: scale(1.12); }
-.${ROOT}-tooltip {
-  position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%);
-  max-width: 260px; width: max-content; padding: 6px 9px; border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-bg-overlay, #1f2227); color: var(--dsw-alias-label-primary, #e6e8eb);
-  border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25));
-  box-shadow: var(--dsw-elevation-prominent, 0 4px 16px rgba(0,0,0,0.2));
-  font-size: 12px; line-height: 17px; white-space: normal; text-align: left;
-  opacity: 0; pointer-events: none; transition: opacity 100ms ease; z-index: 1100;
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]):focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12));
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6));
 }
-.${ROOT}-control:hover .${ROOT}-tooltip, .${ROOT}-control:focus-within .${ROOT}-tooltip { opacity: 1; }
-/* A failure notice occupies the same space above the control: never stack the
-   explanatory tooltip underneath it. */
-.${ROOT}-root[data-dsh-rs-alert="true"] .${ROOT}-tooltip { opacity: 0; }
-.${ROOT}-control[data-dsh-rs-state="unsupported"] .${ROOT}-tooltip { text-align: center; }
-.${ROOT}-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- reasoning level header (top, centred) ---------- */
+.${ROOT}-level {
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  min-width: 0; padding: 2px 0 0; text-align: center; user-select: none;
+}
+.${ROOT}-level-label {
+  font-size: 12px; line-height: 18px; letter-spacing: 0.02em;
+  color: var(--dsw-alias-label-secondary, #cfd3d6);
+}
+.${ROOT}-level-value {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  max-width: 100%; min-height: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: 0.01em;
+  color: var(--dsw-alias-state-done-primary, #7c3aed);
+  font-variant-numeric: tabular-nums;
+}
+.${ROOT}-deck[data-dsh-rs-explicit="false"] .${ROOT}-level-value { color: color-mix(in srgb, var(--dsw-alias-state-done-primary, #7c3aed) 86%, var(--dsw-alias-label-secondary, #8a8f98)); }
 .${ROOT}-spinner {
-  flex: 0 0 auto; width: 10px; height: 10px; margin-right: 4px; box-sizing: border-box;
-  border-radius: 50%; border: 1.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.4));
-  border-top-color: var(--dsw-alias-brand-primary, #4b8bf5); animation: ${ROOT}-spin 700ms linear infinite;
+  flex: none; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor; animation: ${ROOT}-spin 700ms linear infinite;
 }
 @keyframes ${ROOT}-spin { to { transform: rotate(360deg); } }
-.${ROOT}-toast {
-  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 1200; box-sizing: border-box;
-  display: flex; align-items: flex-start; gap: 8px; max-width: 340px; width: max-content;
-  padding: 7px 10px; border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-bg-overlay, #1f2227); color: var(--dsw-alias-state-error-primary, #e5484d);
-  border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25));
-  box-shadow: var(--dsw-elevation-prominent, 0 4px 16px rgba(0,0,0,0.2));
-  font-size: 12px; line-height: 17px; white-space: normal; text-align: left;
+.${ROOT}-pending { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- slider block (bottom) ---------- */
+.${ROOT}-slider-block { display: flex; flex-direction: column; min-width: 0; padding: 8px 0 2px; }
+.${ROOT}-track {
+  --dsh-rs-inset: 14px;
+  --dsh-rs-thumb-r: 14px;
+  position: relative; box-sizing: border-box; width: 100%; height: 40px; margin-bottom: 15px;
+  border-radius: 999px; cursor: pointer; touch-action: none; outline: none;
+  user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
 }
-/* Once measured, the notice is placed in viewport coordinates and clamped to
-   the viewport, so a narrow composer or a phone never pushes it off-screen. */
-.${ROOT}-toast-fixed { position: fixed; right: auto; bottom: auto; }
-.${ROOT}-toast-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.${ROOT}-retry { flex: none; border: none; background: transparent; color: var(--dsw-alias-brand-primary, #4b8bf5); font: inherit; font-weight: 600; cursor: pointer; padding: 0; white-space: nowrap; }
-.${ROOT}-dismiss { flex: none; border: none; background: transparent; color: var(--dsw-alias-label-secondary, #8a8f98); font: inherit; font-size: 14px; line-height: 17px; cursor: pointer; padding: 0 2px; }
-.${ROOT}-retry:focus-visible, .${ROOT}-dismiss:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4b8bf5); outline-offset: 2px; border-radius: 4px; }
-@media (prefers-reduced-motion: reduce) { .${ROOT}-thumb, .${ROOT}-tooltip { transition: none; } .${ROOT}-spinner { animation: none; } }
-@media (max-width: 640px) { .${ROOT}-control { --dsh-rs-value-width: 6.5em; } .${ROOT}-track { width: 76px; } .${ROOT}-label { display: none; } }
+.${ROOT}-track[aria-disabled="true"] { cursor: default; opacity: 0.55; }
+.${ROOT}-track:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); outline-offset: 3px; }
+.${ROOT}-rail {
+  position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 24%, transparent);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2, rgba(127,127,127,0.18));
+}
+.${ROOT}-fill {
+  position: absolute; left: 0; top: 0; height: 100%; border-radius: 999px; pointer-events: none;
+  background: linear-gradient(90deg, var(--dsh-rs-accent-a, #4176e6) 0%, var(--dsh-rs-accent-b, #7c3aed) 100%);
+  overflow: hidden; will-change: width;
+}
+.${ROOT}-track:not(.is-dragging) .${ROOT}-fill { transition: width 170ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* One dot per offered level, in a lane directly under the pill so the thumb
+   never hides the dot of the level it currently sits on: every stop stays
+   visible at all times. A dot is filled (accent colour) once the coloured
+   fill has reached its position, and unfilled (neutral label colour) before
+   that. Both states use theme tokens and read clearly in light and dark. */
+.${ROOT}-ticks {
+  position: absolute; left: 0; right: 0; top: calc(100% + 8px); height: 8px; pointer-events: none;
+}
+.${ROOT}-tick {
+  position: absolute; top: 50%; box-sizing: border-box; width: 6px; height: 6px; margin: -3px 0 0 -3px;
+  border-radius: 50%; corner-shape: round; pointer-events: none;
+  background: var(--dsw-alias-label-tertiary, #8a8f98);
+  transition: background-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+}
+.${ROOT}-tick-on {
+  background: var(--dsw-alias-state-done-primary, #7c3aed);
+  transform: scale(1.2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-done-primary, #7c3aed) 22%, transparent);
+}
+.${ROOT}-thumb {
+  position: absolute; top: 50%; box-sizing: border-box; width: 28px; height: 28px; margin: -14px 0 0 -14px;
+  display: grid; place-items: center; border-radius: 50%; corner-shape: round; pointer-events: none; user-select: none;
+  background: var(--dsh-rs-thumb-face, #ffffff);
+  color: var(--dsh-rs-thumb-ink, #0f1115);
+  font-family: inherit; font-size: 17px; line-height: 1; font-weight: 600; letter-spacing: 0;
+  box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12));
+  will-change: left, transform;
+}
+.${ROOT}-track:not(.is-dragging) .${ROOT}-thumb { transition: left 170ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.${ROOT}-track.is-dragging { cursor: grabbing; }
+.${ROOT}-track.is-dragging .${ROOT}-thumb { transform: scale(1.06); }
+@media (hover: hover) {
+  .${ROOT}-track:not([aria-disabled="true"]):not(.is-dragging):hover .${ROOT}-thumb { transform: scale(1.06); }
+}
+.${ROOT}-placeholder {
+  display: flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 12px;
+  border-radius: 999px; text-align: center;
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 14%, transparent);
+  color: var(--dsw-alias-label-tertiary, #adb2b8); font-size: 12px; line-height: 17px;
+}
+
+/* ---------- highest-level celebration (brief, theme-token colours only) ---------- */
+.${ROOT}-sparks { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.${ROOT}-spark {
+  position: absolute; left: var(--dsh-rs-spark-x); top: var(--dsh-rs-spark-y);
+  width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; corner-shape: round;
+  background: var(--dsh-rs-on-fill, #ffffff); opacity: 0; pointer-events: none;
+}
+.${ROOT}-fill::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(100deg, transparent 18%, color-mix(in srgb, var(--dsh-rs-on-fill, #ffffff) 75%, transparent) 50%, transparent 82%);
+  transform: translateX(-100%); opacity: 0;
+}
+.${ROOT}-track.is-burst .${ROOT}-fill::after { animation: ${ROOT}-sheen 760ms ease-out both; }
+@keyframes ${ROOT}-sheen {
+  0% { transform: translateX(-100%); opacity: 0; }
+  22% { opacity: 0.85; }
+  100% { transform: translateX(100%); opacity: 0; }
+}
+.${ROOT}-track.is-burst .${ROOT}-spark {
+  animation: ${ROOT}-spark 720ms ease-out var(--dsh-rs-spark-delay, 0ms) both;
+}
+@keyframes ${ROOT}-spark {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.3); }
+  28% { opacity: 1; transform: translate(calc(var(--dsh-rs-spark-dx) * 0.35), calc(var(--dsh-rs-spark-dy) * 0.35)) scale(var(--dsh-rs-spark-scale)); }
+  100% { opacity: 0; transform: translate(var(--dsh-rs-spark-dx), var(--dsh-rs-spark-dy)) scale(0.4); }
+}
+.${ROOT}-track.is-burst .${ROOT}-thumb {
+  animation: ${ROOT}-pulse 680ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes ${ROOT}-pulse {
+  0% { transform: scale(1); box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), 0 0 0 0 var(--dsh-rs-accent-b, #7c3aed), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
+  38% { transform: scale(1.18); box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), 0 0 0 7px color-mix(in srgb, var(--dsh-rs-accent-b, #7c3aed) 45%, transparent), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
+  100% { transform: scale(1); box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), 0 0 0 14px transparent, var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
+}
+
+/* ---------- agent teamwork as an inline switch ---------- */
+.${ROOT}-team {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0;
+  margin-top: 12px; padding: 10px 2px 2px;
+  border-top: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.2));
+}
+.${ROOT}-team-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary, #f9fafb);
+}
+.${ROOT}-switch {
+  box-sizing: border-box; position: relative; flex: none; width: 36px; height: 20px; padding: 2px;
+  border: none; border-radius: 999px; corner-shape: round; cursor: pointer; outline: none;
+  background: var(--dsw-alias-border-l3, rgba(127,127,127,0.35));
+  transition: background-color 120ms ease;
+}
+.${ROOT}-switch[aria-checked="true"] { background: var(--dsw-alias-state-business-primary, #4176e6); }
+.${ROOT}-switch:disabled { cursor: default; opacity: 0.5; }
+.${ROOT}-switch:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); outline-offset: 2px; }
+.${ROOT}-switch-thumb {
+  display: block; width: 16px; height: 16px; border-radius: 50%; corner-shape: round;
+  background: var(--dsw-alias-label-tertiary, #81858c);
+  box-shadow: var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12));
+  transition: transform 140ms ease, background-color 120ms ease;
+}
+.${ROOT}-switch[aria-checked="true"] .${ROOT}-switch-thumb {
+  transform: translateX(16px); background: var(--dsw-alias-label-primary-foreground, #ffffff);
+}
+.${ROOT}-switch[data-dsh-rs-team-pending="true"] .${ROOT}-switch-thumb { animation: ${ROOT}-breathe 900ms ease-in-out infinite alternate; }
+@keyframes ${ROOT}-breathe { from { opacity: 0.55; } to { opacity: 1; } }
+
+/* ---------- inline failure notice ---------- */
+.${ROOT}-notice {
+  display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 8px 10px;
+  border-radius: var(--dsw-radius-md, 12px); box-sizing: border-box; min-width: 0;
+  background: var(--dsw-alias-interactive-bg-hover-danger, rgba(229, 72, 77, 0.08));
+  color: var(--dsw-alias-state-error-primary, #e5484d);
+  font-size: 12px; line-height: 17px; text-align: left; white-space: normal;
+}
+.${ROOT}-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.${ROOT}-retry {
+  flex: none; border: none; background: transparent; color: inherit; font: inherit; font-weight: 600;
+  cursor: pointer; padding: 0; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px;
+}
+.${ROOT}-dismiss {
+  flex: none; border: none; background: transparent; color: inherit; font: inherit; font-size: 14px; line-height: 17px;
+  cursor: pointer; padding: 0 2px; opacity: 0.8;
+}
+.${ROOT}-retry:focus-visible, .${ROOT}-dismiss:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 4px; }
+.${ROOT}-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- confirmation dialog (shell.overlay, portaled to body) ---------- */
+.${ROOT}-dialog-layer {
+  position: fixed; inset: 0; z-index: 1300; display: grid; place-items: center; padding: 16px;
+  box-sizing: border-box; pointer-events: auto; background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.32));
+}
+.${ROOT}-dialog {
+  box-sizing: border-box; width: min(420px, 100%); max-height: 100%; overflow: auto;
+  padding: 20px 20px 16px; border-radius: var(--dsw-radius-lg, 16px);
+  background: var(--dsw-alias-bg-layer-2, #232324); color: var(--dsw-alias-label-primary, #f9fafb);
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.2));
+  box-shadow: var(--dsw-elevation-prominent, 0 3px 8px rgba(0, 0, 0, 0.1));
+  font-family: inherit; font-size: 14px; line-height: 22px; text-align: left; white-space: normal;
+}
+.${ROOT}-dialog-title { font-size: 16px; line-height: 24px; font-weight: 600; margin-bottom: 10px; }
+.${ROOT}-dialog-copy { color: var(--dsw-alias-label-secondary, #cfd3d6); overflow-wrap: anywhere; }
+.${ROOT}-dialog-copy p { margin: 0; }
+.${ROOT}-dialog-copy p + p { margin-top: 10px; }
+.${ROOT}-dialog-error { margin: 10px 0 0; color: var(--dsw-alias-state-error-primary, #e5484d); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.${ROOT}-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.${ROOT}-btn {
+  box-sizing: border-box; min-height: 34px; padding: 0 14px; border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127,127,127,0.35)); background: transparent;
+  color: var(--dsw-alias-label-primary, #f9fafb); font-family: inherit; font-size: 13px; line-height: 20px; font-weight: 500;
+  cursor: pointer; outline: none; white-space: nowrap;
+}
+.${ROOT}-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12)); }
+.${ROOT}-btn:focus-visible { box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); }
+.${ROOT}-btn:disabled { opacity: 0.55; cursor: default; }
+.${ROOT}-btn-primary {
+  border-color: transparent; background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #f9fafb));
+  color: var(--dsw-alias-label-primary-foreground, #0f1115); font-weight: 600;
+}
+.${ROOT}-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary, #f9fafb)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .${ROOT}-thumb, .${ROOT}-fill, .${ROOT}-tick, .${ROOT}-switch, .${ROOT}-switch-thumb { transition: none; }
+  .${ROOT}-spinner, .${ROOT}-switch-thumb { animation: none; }
+  .${ROOT}-track.is-burst .${ROOT}-thumb, .${ROOT}-track.is-burst .${ROOT}-fill::after { animation: none; }
+  .${ROOT}-spark { display: none; }
+}
+@media (max-width: 360px) {
+  [data-model-menu][data-dsh-rs-panel="root"] { padding-left: 12px; padding-right: 12px; }
+}
 `
 
-  return { makeControl, STYLE, catalogSource: makeCatalogSource }
+  return { makeDeck, makeTeamOverlay, makeTeamConfirmStore, STYLE, catalogSource: makeCatalogSource, BURST_MS }
 }

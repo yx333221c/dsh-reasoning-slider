@@ -1,207 +1,49 @@
 /**
- * Client smoke tests for the reasoning slider.
+ * Client tests for the v0.2 reasoning deck.
  *
- * The generated `client.js` is a browser module (`window.__ModuleLoader__.load`),
- * so it cannot be imported by `node --test` directly. This file evaluates the
- * real generated source against a tiny stateful hooks runtime, calls the
- * factory and apply(), and drives the registered composer control the way a
- * user would: drag the thumb, press arrow keys, read the value caption.
+ * `client.js` is a browser module (`window.__ModuleLoader__.load`), so it is
+ * evaluated here against a tiny stateful hooks runtime (`harness.mjs`). The
+ * tests drive the real generated bundle: the registrations it makes, the DOM
+ * it produces inside the shipped picker, the pointer/keyboard behaviour of the
+ * slider, the inline agent-teamwork switch and the confirmation dialog.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { createHarness, textIn, deferred } from '../test-support/harness.mjs'
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const h = createHarness()
 
-// --- a minimal stateful hooks runtime --------------------------------------
+// --- fixtures ---------------------------------------------------------------
 
-const instances = new Map()
-const pendingEffects = []
-let rerenderScheduled = false
-let currentInstance = null
-let lastTree = []
-const storeSubscriptions = []
+const level = (id, name) => ({ id, name })
+const THREE = [level('low', 'Light'), level('high', 'High'), level('xhigh', 'Extra high')]
+const FIVE = [level('low', 'Light'), level('medium', 'Medium'), level('high', 'High'), level('xhigh', 'Extra high'), level('max', 'Max')]
+const MODELS = [
+  { id: 'three', name: 'Fixture three level', reasoning: { efforts: THREE, defaultEffort: 'high' } },
+  { id: 'five', name: 'Fixture five level', reasoning: { efforts: FIVE, defaultEffort: 'medium' } },
+  { id: 'single', name: 'Fixture single level', reasoning: { efforts: [level('high', 'High')], defaultEffort: 'high' } },
+  { id: 'plain', name: 'Fixture plain' },
+]
+const GROUPS = [{ id: 'fixture', name: 'Fixture', models: MODELS }]
+const CATALOG = { ok: true, value: { groups: GROUPS, default: { provider: 'fixture', model: 'three' } } }
+const sel = (model = 'three', reasoningEffort = 'high') => ({ provider: 'fixture', model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })
+const view = (model = 'three', reasoningEffort = 'high') => ({ lastUsed: sel(model, reasoningEffort), next: sel(model, reasoningEffort) })
 
-function sameDeps(left, right) {
-  return Array.isArray(left) && Array.isArray(right)
-    && left.length === right.length && left.every((entry, index) => Object.is(entry, right[index]))
-}
-
-const React = {
-  Fragment: Symbol('Fragment'),
-  createElement(type, props, ...children) {
-    return { type, props: props ?? {}, children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false) }
-  },
-  useState(initial) {
-    const instance = currentInstance
-    const index = instance.cursor++
-    if (!(index in instance.hooks)) instance.hooks[index] = typeof initial === 'function' ? initial() : initial
-    return [instance.hooks[index], value => {
-      const next = typeof value === 'function' ? value(instance.hooks[index]) : value
-      if (Object.is(next, instance.hooks[index])) return
-      instance.hooks[index] = next
-      rerenderScheduled = true
-    }]
-  },
-  useCallback(fn, deps) {
-    const instance = currentInstance
-    const index = instance.cursor++
-    const previous = instance.hooks[index]
-    if (previous && sameDeps(previous.deps, deps)) return previous.fn
-    instance.hooks[index] = { fn, deps }
-    return fn
-  },
-  useMemo(fn, deps) {
-    const instance = currentInstance
-    const index = instance.cursor++
-    const previous = instance.hooks[index]
-    if (previous && sameDeps(previous.deps, deps)) return previous.value
-    const value = fn()
-    instance.hooks[index] = { value, deps }
-    return value
-  },
-  useRef(initial) {
-    const instance = currentInstance
-    const index = instance.cursor++
-    if (!(index in instance.hooks)) instance.hooks[index] = { current: initial }
-    return instance.hooks[index]
-  },
-  useEffect(fn, deps) {
-    const instance = currentInstance
-    const index = instance.cursor++
-    const previous = instance.hooks[index]
-    if (previous && sameDeps(previous.deps, deps)) return
-    const hook = { fn, deps, cleanup: previous?.cleanup, run: true }
-    instance.hooks[index] = hook
-    pendingEffects.push(hook)
-  },
-  // The harness runs every effect after the render pass, so layout effects
-  // share the useEffect implementation (the component only measures rects).
-  useLayoutEffect(fn, deps) {
-    return React.useEffect(fn, deps)
-  },
-  useSyncExternalStore(subscribe, getSnapshot) {
-    const instance = currentInstance
-    const index = instance.cursor++
-    const previous = instance.hooks[index]
-    if (!previous || previous.subscribe !== subscribe) {
-      try { previous?.unsubscribe?.() } catch {}
-      let unsubscribe
-      try { unsubscribe = subscribe(() => { rerenderScheduled = true }) } catch {}
-      instance.hooks[index] = { subscribe, unsubscribe }
-      if (typeof unsubscribe === 'function') storeSubscriptions.push(unsubscribe)
-    }
-    return getSnapshot()
-  },
-}
-
-const head = { appended: [], append(node) { this.appended.push(node) }, remove(node) { const i = this.appended.indexOf(node); if (i >= 0) this.appended.splice(i, 1) } }
-const fakeDocument = {
-  head,
-  createElement(tag) {
-    return { tagName: String(tag).toUpperCase(), textContent: '', dataset: {}, remove() { head.remove(this) } }
-  },
-}
-
-function flatten(tree, out = []) {
-  for (const node of tree) {
-    if (node === null || node === undefined || typeof node !== 'object') continue
-    out.push(node)
-    if (Array.isArray(node.children)) flatten(node.children, out)
-  }
-  return out
-}
-
-function renderNode(node, path, out) {
-  if (node === null || node === undefined || typeof node === 'boolean') return
-  if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return }
-  if (typeof node !== 'object') return
-  if (Array.isArray(node)) { node.forEach((child, index) => renderNode(child, `${path}/${index}`, out)); return }
-  if (typeof node.type === 'function') {
-    const instance = instances.get(path) ?? { hooks: [] }
-    if (instance.type !== node.type) { for (const hook of instance.hooks) { try { hook?.cleanup?.() } catch {} } ; instance.hooks = []; instance.type = node.type }
-    instance.cursor = 0
-    instances.set(path, instance)
-    const previous = currentInstance
-    currentInstance = instance
-    let rendered
-    try {
-      rendered = node.type({ ...node.props, children: node.children })
-    } catch (error) {
-      error.message = `${node.type.name || 'component'}: ${error.message}`
-      throw error
-    } finally {
-      currentInstance = previous
-    }
-    renderNode(rendered, `${path}/c`, out)
-    return
-  }
-  const host = { type: node.type, props: node.props, children: [] }
-  if (node.props && typeof node.props.ref === 'object' && node.props.ref !== null) {
-    host.props.ref.current = {
-      getBoundingClientRect: () => ({ left: 100, top: 0, width: 120, height: 20 }),
-      setPointerCapture() {},
-      releasePointerCapture() {},
-    }
-  }
-  out.push(host)
-  const children = []
-  renderNode(node.children, `${path}/k`, children)
-  host.children.push(...children)
-}
-
-async function settle(render) {
-  for (let round = 0; round < 40; round += 1) {
-    rerenderScheduled = false
-    pendingEffects.length = 0
-    lastTree = []
-    renderNode(render(), 'root', lastTree)
-    const effects = pendingEffects.splice(0)
-    for (const hook of effects) {
-      try { hook.cleanup?.() } catch {}
-      hook.cleanup = undefined
-      if (hook.run) {
-        hook.run = false
-        const cleanup = hook.fn()
-        if (typeof cleanup === 'function') hook.cleanup = cleanup
-      }
-    }
-    for (let tick = 0; tick < 8; tick += 1) await Promise.resolve()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    if (!rerenderScheduled) return
-  }
-  throw new Error('render did not settle')
-}
-
-const hosts = () => flatten(lastTree)
-const slider = () => hosts().find(node => node.props?.role === 'slider')
-const control = () => hosts().find(node => typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('dsh-rs-control'))
-/** All descendant text of a host node's children, including nested host elements. */
-function textIn(node) {
-  if (node === null || node === undefined) return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textIn).join('')
-  if (typeof node === 'object' && Array.isArray(node.children)) return node.children.map(textIn).join('')
-  return ''
-}
-const valueText = () => { const node = hosts().find(node => node.props?.['data-dsh-rs-value'] !== undefined); return node === undefined ? '' : textIn(node.children) }
-const alertText = () => hosts().filter(node => node.props?.role === 'alert').map(node => textIn(node.children)).join(' | ')
-const tooltipText = () => { const node = hosts().find(node => node.props?.role === 'tooltip'); return node === undefined ? '' : textIn(node.children) }
-
-// --- a client context whose remote is a plain fake -------------------------
-
-function startClient({ catalog, projection, selectModel, selectModelByUser, subagentAddress, locale = 'zh' }) {
+function startClient({ catalog = CATALOG, projection = view(), team = { enabled: false }, selectModel, selectModelByUser, setEnabled, subagentAddress, locale = 'zh', session, sessions } = {}) {
   let registered
   const fakeWindow = { __ModuleLoader__: { load(definition) { registered = definition } } }
+  const portals = []
   const require = id => {
-    if (id === 'react') return React
-    if (id === 'react-dom') return { createPortal: node => node }
+    if (id === 'react') return h.React
+    if (id === 'react-dom') return { createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', props: { target }, children: [node] } } }
     throw new Error(`unexpected require: ${id}`)
   }
-  new Function('window', 'document', 'require', source)(fakeWindow, fakeDocument, require)
+  new Function('window', 'document', 'require', source)(fakeWindow, h.document ?? undefined, require)
   assert.equal(registered.id, '@yx333221c/dsh-reasoning-slider')
   const exported = registered.factory(require)
-  const calls = { catalog: 0, select: [], byUser: [] }
+  const calls = { catalog: 0, select: [], byUser: [], setEnabled: [] }
   const localeListeners = new Set()
   let activeLocale = locale
   const localeService = {
@@ -212,12 +54,13 @@ function startClient({ catalog, projection, selectModel, selectModelByUser, suba
     models: { catalog: async () => { calls.catalog += 1; return typeof catalog === 'function' ? catalog() : catalog } },
     session: { selectModel: async request => { calls.select.push(request); return typeof selectModel === 'function' ? selectModel(request) : selectModel ?? { ok: true, value: { selected: request } } } },
     subagents: { selectModelByUser: async request => { calls.byUser.push(request); return typeof selectModelByUser === 'function' ? selectModelByUser(request) : selectModelByUser ?? { ok: true, value: { selected: request } } } },
+    agentTeams: { setEnabled: async (sessionId, enabled) => { calls.setEnabled.push({ sessionId, enabled }); return typeof setEnabled === 'function' ? setEnabled(sessionId, enabled) : setEnabled ?? { ok: true, value: { enabled } } } },
     $on: () => () => {},
   }
   const ctx = {
     get(name) {
       if (name === 'remote') return remote
-      if (name === 'sessions') return { subagentAddress: () => subagentAddress }
+      if (name === 'sessions') return { subagentAddress: id => (typeof subagentAddress === 'function' ? subagentAddress(id) : subagentAddress) }
       if (name === 'locale') return localeService
       return undefined
     },
@@ -227,602 +70,695 @@ function startClient({ catalog, projection, selectModel, selectModelByUser, suba
       register(def, component) { return { def, component } },
     },
     locale: localeService,
-    effect(fn) { const cleanup = fn(); return cleanup },
+    effect(fn) { return fn() },
   }
   exported.apply(ctx)
-  const injection = ctx.slots.injected.find(entry => entry.seat === 'conversation.input.right')
-  assert.notEqual(injection, undefined, 'slider registers in the composer tool row')
-  const registration = injection.register()
-  assert.equal(registration.def.id, 'reasoning-slider')
-  assert.equal(typeof registration.def.label, 'function')
-  const Control = registration.component
+  const optionInjection = ctx.slots.injected.find(entry => entry.seat === 'conversation.input.model.options')
+  assert.notEqual(optionInjection, undefined, 'the deck registers in the model picker options slot')
+  const optionRegistration = optionInjection.register()
+  assert.equal(optionRegistration.def.name, 'conversation.input.model.options')
+  assert.equal(optionRegistration.def.id, 'reasoning-deck')
+  assert.equal(optionRegistration.def.priority, -1, 'renders before the shipped teamwork summary so the inline switch comes first')
+  assert.equal(typeof optionRegistration.def.label, 'function')
+  const overlayInjection = ctx.slots.injected.find(entry => entry.seat === 'shell.overlay')
+  assert.notEqual(overlayInjection, undefined, 'confirmation dialog registers in the frame overlay')
+  const overlayRegistration = overlayInjection.register()
+  assert.equal(overlayRegistration.def.id, 'reasoning-slider.team-confirm')
+  const Deck = optionRegistration.component
+  const Overlay = overlayRegistration.component
+  const baseProps = {
+    sessionId: 's-1',
+    useProjection: (key, selector) => selector(key === 'agentTeam' ? (typeof team === 'function' ? team() : team) : (typeof projection === 'function' ? projection() : projection)),
+    ...(team === 'missing' ? { useProjection: (key, selector) => selector(key === 'agentTeam' ? undefined : (typeof projection === 'function' ? projection() : projection)) } : {}),
+    useSession: selector => selector({ subagent: null }),
+    useSessions: selector => selector({ byId: { 's-1': { origin: 'root' } } }),
+    dismiss() { calls.dismissed = (calls.dismissed ?? 0) + 1 },
+    reportFailure(message) { (calls.reported ??= []).push(message) },
+  }
   return {
-    exported, ctx, Control, calls, remote, registration,
+    exported, ctx, Deck, Overlay, calls, remote, optionRegistration, overlayRegistration, portals,
+    get style() { return h.document?.head.children.find(node => node.dataset.dshReasoningSlider !== undefined) },
     setLocale(next) { activeLocale = next; for (const fn of [...localeListeners]) fn() },
-    render(props) { return { type: Control, props: { sessionId: 's-1', useProjection: (key, selector) => selector(typeof projection === 'function' ? projection() : projection), ...props }, children: [] } },
+    render(props = {}) {
+      const p = { ...baseProps, ...props }
+      if (session === 'omit') delete p.sessionId
+      return [{ type: Deck, props: p }, { type: Overlay, props: { ...p, sessionId: undefined } }]
+    },
   }
 }
 
-function resetHarness() {
-  // Unmount the way a real unmount runs cleanups: every effect with a
-  // cleanup, then every store subscription. Hooks keep their closures in a
-  // map, so a new component instance must start from a clean map.
-  for (const instance of instances.values()) {
-    for (const hook of instance.hooks) { try { hook?.cleanup?.() } catch {} }
-  }
-  for (const unsubscribe of storeSubscriptions) { try { unsubscribe() } catch {} }
-  instances.clear()
-  pendingEffects.length = 0
-  rerenderScheduled = false
-  lastTree = []
-  storeSubscriptions.length = 0
-  head.appended.length = 0
+// --- timers: capture the celebration timeout so tests can advance it ---------
+
+const realSetTimeout = globalThis.setTimeout
+const realClearTimeout = globalThis.clearTimeout
+let timers = []
+function useFakeTimers() {
+  timers = []
+  globalThis.setTimeout = (fn, ms) => { const timer = { fn, ms, cleared: false }; timers.push(timer); return timer }
+  globalThis.clearTimeout = timer => { if (timer) timer.cleared = true }
+  return () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout }
+}
+function fireTimers(ms) {
+  for (const timer of timers.filter(t => !t.cleared && (ms === undefined || t.ms === ms))) { timer.cleared = true; timer.fn() }
 }
 
-const EFFORTS = [
-  { id: 'low', name: 'Light' },
-  { id: 'high', name: 'High' },
-  { id: 'xhigh', name: 'Extra high' },
-]
-const GROUPS = [{ id: 'trae', name: 'Trae', models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', reasoning: { efforts: EFFORTS, defaultEffort: 'high' } }] }]
-const HIGH = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } }
-const THREE_GROUPS = { ok: true, value: { groups: GROUPS } }
+// --- selectors ---------------------------------------------------------------
 
-function pointer(clientX) {
-  return { clientX, pointerId: 7, button: 0, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {}, releasePointerCapture() {} } }
+const hosts = () => h.hosts()
+const track = () => hosts().find(node => node.props?.role === 'slider')
+const deck = () => hosts().find(node => node.props?.['data-dsh-rs-deck'] !== undefined)
+const teamSwitch = () => hosts().find(node => node.props?.['data-dsh-rs-team'] !== undefined)
+const ticks = () => hosts().filter(node => node.props?.['data-dsh-rs-tick'] !== undefined)
+const valueText = () => { const node = hosts().find(n => n.props?.['data-dsh-rs-value'] !== undefined); return node === undefined ? '' : textIn(node.children) }
+const sparks = () => hosts().filter(node => node.props?.['data-dsh-rs-sparks'] !== undefined)
+const notice = () => hosts().find(node => node.props?.role === 'alert')
+const dialog = () => hosts().find(node => node.props?.['data-dsh-rs-team-dialog'] !== undefined)
+const portal = () => hosts().find(node => node.type === 'portal')
+
+// Track rect in the harness: left 100, width 120, inset 14 => usable span [114, 206].
+const xFor = fraction => 114 + fraction * 92
+function pointer(clientX, extra = {}) {
+  return { clientX, pointerId: 7, button: 0, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {}, releasePointerCapture() {}, focus() {} }, ...extra }
 }
-// Track rect: left 100, width 120, inset 8 => usable span [108, 212].
-const xFor = fraction => 108 + fraction * 104
 
-test('renders label, value caption and track from the selected model metadata', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
-  await settle(() => client.render({}))
-  assert.equal(client.calls.catalog, 1)
-  const track = slider()
-  assert.notEqual(track, undefined, 'slider track exists')
-  assert.equal(track.props['aria-valuenow'], 2)
-  assert.equal(track.props['aria-valuemax'], 2)
-  assert.equal(track.props['aria-valuetext'], 'Extra high 思考强度')
-  assert.equal(track.props['aria-label'], '思考强度')
-  assert.equal(track.props.role, 'slider')
-  assert.equal(valueText(), 'Extra high')
-  assert.equal(control().props['data-dsh-rs-explicit'], 'true')
-  assert.equal(head.appended.length, 1, 'one stylesheet installed')
-  assert.equal(head.appended[0].dataset.dshReasoningSlider, '')
-  assert.ok(head.appended[0].textContent.includes('--dsw-alias-brand-primary'))
-  // The stylesheet references theme tokens only, never a literal palette colour as its value.
-  const css = head.appended[0].textContent
-  assert.doesNotMatch(css.replace(/var\([^)]*\)/g, ''), /#[0-9a-f]{3,8}\b|rgba?\(/i, 'colours come from theme tokens, fallbacks only')
+async function open(client, props = {}) {
+  const tree = await h.settle(() => client.render(props))
+  return tree
+}
+
+// --- tests -------------------------------------------------------------------
+
+test('registers only inside the shipped picker and the frame overlay; the trigger and model list are not replaced', () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    const seats = client.ctx.slots.injected.map(entry => entry.seat)
+    assert.deepEqual(seats, ['conversation.input.model.options', 'shell.overlay'])
+    assert.equal(seats.includes('conversation.input.model'), false, 'the native trigger and model list stay in place')
+    assert.equal(seats.includes('conversation.input.right'), false, 'the old inline composer chip is gone')
+    for (const needed of ['slots', 'locale', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.agentTeams']) assert.ok(client.exported.inject.includes(needed), `declares ${needed}`)
+    assert.equal(client.calls.catalog, 0, 'nothing is fetched until the deck is actually rendered')
+    assert.equal(h.document.head.children.length, 1, 'one stylesheet installed')
+    assert.equal(h.document.head.children[0].dataset.dshReasoningSlider, '')
+  } finally { restore(); h.unmount() }
 })
 
-test('dragging previews without saving, and one release saves one selection', async () => {
-  resetHarness()
-  let resolveSave
-  const client = startClient({
-    catalog: THREE_GROUPS,
-    projection: HIGH,
-    selectModel: request => new Promise(resolve => { resolveSave = () => resolve({ ok: true, value: { selected: request } }) }),
-  })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(valueText(), 'High')
-  slider().props.onPointerDown(pointer(xFor(0)))
-  await settle(render)
-  assert.equal(valueText(), 'Light', 'preview follows the pointer')
-  assert.equal(client.calls.select.length, 0, 'no save while dragging')
-  slider().props.onPointerMove({ clientX: xFor(1), pointerId: 7 })
-  await settle(render)
-  assert.equal(valueText(), 'Extra high')
-  assert.equal(client.calls.select.length, 0)
-  slider().props.onPointerUp({ clientX: xFor(1), pointerId: 7 })
-  await settle(render)
-  assert.equal(client.calls.select.length, 1)
-  assert.deepEqual(client.calls.select[0], { sessionId: 's-1', provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' })
-  assert.equal(valueText(), '正在应用…')
-  assert.equal(control().props['data-dsh-rs-state'], 'saving')
-  assert.equal(slider().props['aria-disabled'], 'true')
-  resolveSave()
-  await settle(render)
-  assert.equal(valueText(), 'Extra high')
-  assert.equal(alertText(), '')
+test('the stylesheet follows the theme: alias tokens for surfaces and static palette tokens for the violet accent only', () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    const css = client.style.textContent
+    // Colours come from theme tokens; the only literal colours are fallbacks inside var().
+    const withoutVars = css.replace(/var\([^)]*\)/g, '')
+    assert.doesNotMatch(withoutVars, /#[0-9a-f]{3,8}\b|rgba?\(/i, 'no literal palette colours outside var() fallbacks')
+    assert.ok(css.includes('--dsh-rs-accent-a: var(--dsw-static-violet-600'))
+    assert.ok(css.includes('--dsh-rs-on-fill: var(--dsw-alias-label-on-color'))
+    assert.ok(css.includes('--dsw-alias-label-secondary'))
+    assert.ok(css.includes('--dsw-alias-state-done-primary'))
+    assert.ok(css.includes('--dsw-alias-state-error-primary'))
+    // The native reasoning row and the shipped teamwork summary are hidden only while our root pane is on screen.
+    assert.match(css, /\[data-model-menu\]\[data-dsh-rs-panel="root"\] > button\[role="menuitem"\]:not\(:has\(\[data-provider-id\]\)\) \{ display: none !important; \}/)
+    assert.match(css, /\[data-model-menu\]\[data-dsh-rs-panel="root"\] \[data-model-menu-pane="agent-team"\] \{ display: none !important; \}/)
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
+  } finally { restore(); h.unmount() }
 })
 
-test('drag away and back to the starting stop saves nothing', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onPointerDown(pointer(xFor(1)))
-  await settle(render)
-  assert.equal(client.calls.select.length, 0, 'pressing the thumb alone saves nothing')
-  slider().props.onPointerMove({ clientX: xFor(0), pointerId: 7 })
-  await settle(render)
-  assert.equal(valueText(), 'Light')
-  slider().props.onPointerMove({ clientX: xFor(1), pointerId: 7 })
-  await settle(render)
-  assert.equal(valueText(), 'Extra high')
-  slider().props.onPointerUp({ clientX: xFor(1), pointerId: 7 })
-  await settle(render)
-  assert.equal(client.calls.select.length, 0, 'releasing where the drag started saves nothing')
-  assert.equal(valueText(), 'Extra high')
+test('renders the level header, the free-drag slider and the dots; the top level is shown with the infinity thumb', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    await open(client)
+    assert.equal(client.calls.catalog, 1)
+    const t = track()
+    assert.notEqual(t, undefined)
+    assert.equal(t.props.role, 'slider')
+    assert.equal(t.props['aria-label'], '思考强度')
+    assert.equal(t.props['aria-valuemin'], 0)
+    assert.equal(t.props['aria-valuemax'], 2)
+    assert.equal(t.props['aria-valuenow'], 1)
+    assert.equal(t.props['aria-valuetext'], 'High 思考强度')
+    assert.equal(t.props['aria-orientation'], 'horizontal')
+    assert.equal(t.props.tabIndex, 0)
+    assert.equal(valueText(), 'High')
+    assert.equal(deck().props['data-dsh-rs-explicit'], 'true')
+    const dots = ticks()
+    assert.equal(dots.length, 3, 'one dot per offered level')
+    assert.deepEqual(dots.map(d => d.props['data-dsh-rs-tick-on']), ['true', 'true', 'false'])
+    assert.equal(sparks().length, 0, 'no celebration on open')
+    assert.equal(t.props['data-dsh-rs-burst'], undefined)
+    assert.equal(teamSwitch().props.role, 'switch')
+    assert.equal(teamSwitch().props['aria-checked'], 'false')
+    assert.equal(teamSwitch().props['aria-label'], '智能体团队协作')
+  } finally { restore(); h.unmount() }
 })
 
-test('a press on another stop previews it and commits it on release', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onPointerDown(pointer(xFor(0.12)))
-  await settle(render)
-  assert.equal(valueText(), 'Light', 'preview of the pressed stop')
-  assert.equal(client.calls.select.length, 0)
-  slider().props.onPointerUp({ clientX: xFor(0.12), pointerId: 7 })
-  await settle(render)
-  assert.equal(client.calls.select.length, 1)
-  assert.equal(client.calls.select[0].reasoningEffort, 'low')
+test('the deck marks the shipped menu surface as its root pane and removes the mark on unmount', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    await open(client)
+    assert.equal(h.menu.getAttribute('data-dsh-rs-panel'), 'root')
+    assert.equal(h.menu.listeners.filter(l => l.type === 'keydown').length, 1, 'one keydown capture listener')
+    h.unmount()
+    assert.equal(h.menu.getAttribute('data-dsh-rs-panel'), null)
+    assert.equal(h.menu.listeners.length, 0)
+  } finally { restore(); h.unmount() }
 })
 
-test('a second press on the optimistic thumb after a save does not re-save or revert', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onPointerDown(pointer(xFor(0)))
-  await settle(render)
-  slider().props.onPointerUp({ clientX: xFor(0), pointerId: 7 })
-  await settle(render)
-  assert.equal(client.calls.select.length, 1)
-  // The Host has not yet delivered the projection update; the thumb is optimistic.
-  slider().props.onPointerDown(pointer(xFor(0)))
-  await settle(render)
-  slider().props.onPointerUp({ clientX: xFor(0), pointerId: 7 })
-  await settle(render)
-  assert.equal(client.calls.select.length, 1, 'same value as the accepted one: no duplicate request')
-  assert.equal(valueText(), 'Light')
+test('shows an unsupported placeholder for a model without reasoning metadata and a single-level track for one stop', async () => {
+  const restore = h.useDocument()
+  try {
+    const plain = startClient({ projection: view('plain', undefined) })
+    await open(plain)
+    assert.equal(deck().props['data-dsh-rs-state'], 'unsupported')
+    assert.equal(track(), undefined)
+    assert.equal(valueText(), '—')
+    assert.ok(textIn(hosts().find(n => n.props?.className === 'dsh-rs-placeholder').children).includes('没有提供'))
+    assert.equal(teamSwitch() !== undefined, true, 'teamwork stays available')
+    h.unmount()
+
+    const single = startClient({ projection: view('single', 'high') })
+    await open(single)
+    assert.equal(track().props['aria-valuemax'], 0)
+    assert.equal(track().props['aria-disabled'], 'true')
+    assert.equal(ticks().length, 1)
+    assert.equal(ticks()[0].props['data-dsh-rs-tick-on'], 'true')
+    assert.equal(sparks().length, 0)
+  } finally { restore(); h.unmount() }
 })
 
-test('releasing on the stop already in effect sends nothing', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onPointerDown(pointer(xFor(0)))
-  await settle(render)
-  slider().props.onPointerMove({ clientX: xFor(1), pointerId: 7 })
-  await settle(render)
-  slider().props.onPointerMove({ clientX: xFor(0.5), pointerId: 7 })
-  await settle(render)
-  slider().props.onPointerUp({ clientX: xFor(0.5), pointerId: 7 })
-  await settle(render)
-  assert.equal(client.calls.select.length, 0)
-  assert.equal(valueText(), 'High')
+test('a session without a recorded selection shows the catalog default as not explicit and never celebrates on open', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient({ projection: { lastUsed: null, next: null } })
+    await open(client)
+    assert.equal(valueText(), 'High', 'catalog default effort')
+    assert.equal(deck().props['data-dsh-rs-explicit'], 'false')
+    assert.equal(track().props['aria-valuenow'], 1)
+    assert.equal(sparks().length, 0)
+    // The first commit is built on the default selection and names the model explicitly.
+    track().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
+    await h.settle(() => client.render())
+    assert.deepEqual(client.calls.select, [{ sessionId: 's-1', provider: 'fixture', model: 'three', reasoningEffort: 'low' }])
+  } finally { restore(); h.unmount() }
 })
 
-test('pointer cancel reverts the preview without saving', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onPointerDown(pointer(xFor(0)))
-  await settle(render)
-  assert.equal(valueText(), 'Light')
-  slider().props.onPointerCancel({ pointerId: 7 })
-  await settle(render)
-  assert.equal(valueText(), 'High')
-  assert.equal(client.calls.select.length, 0)
+test('free drag: the thumb follows the pointer continuously, dots light with the fill, nothing saves until release, then one snap and one save', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    const save = deferred()
+    const client = startClient({ selectModel: () => save.promise })
+    const render = () => client.render()
+    await h.settle(render)
+    const t = () => track()
+    t().props.onPointerDown(pointer(xFor(0.5)))
+    await h.settle(render)
+    assert.equal(t().props['data-dsh-rs-dragging'], 'true')
+    assert.equal(t().props['data-dsh-rs-fraction'], 0.5)
+    assert.equal(client.calls.select.length, 0)
+
+    // 0.68 is still nearer High: the thumb is where the pointer is, not on a stop.
+    t().props.onPointerMove({ clientX: xFor(0.68), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(t().props['data-dsh-rs-fraction'], 0.68)
+    assert.equal(t().props['aria-valuenow'], 1)
+    assert.equal(valueText(), 'High')
+    assert.deepEqual(ticks().map(d => d.props['data-dsh-rs-tick-on']), ['true', 'true', 'false'])
+    assert.equal(client.calls.select.length, 0)
+
+    // 0.8 is nearer Extra high: the previewed level follows the nearest stop while the thumb stays free.
+    t().props.onPointerMove({ clientX: xFor(0.8), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(t().props['data-dsh-rs-fraction'], 0.8)
+    assert.equal(t().props['aria-valuenow'], 2)
+    assert.equal(valueText(), 'Extra high')
+    assert.equal(client.calls.select.length, 0, 'no save during the drag')
+    assert.equal(t().props['data-dsh-rs-burst'], undefined, 'hovering the top zone during a drag does not celebrate')
+
+    // Back below 0.75 then released at 0.7: snaps to High, the level it started from, so nothing is saved.
+    t().props.onPointerMove({ clientX: xFor(0.7), pointerId: 7 })
+    await h.settle(render)
+    t().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    assert.equal(t().props['data-dsh-rs-fraction'], 0.5, 'snapped back to the settled stop')
+    assert.equal(client.calls.select.length, 0, 'releasing on the starting stop saves nothing')
+    assert.equal(valueText(), 'High')
+
+    // Drag again from High down to 0.2 (nearest Light), release: one save.
+    t().props.onPointerDown(pointer(xFor(0.5)))
+    t().props.onPointerMove({ clientX: xFor(0.2), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(t().props['data-dsh-rs-fraction'], 0.2)
+    assert.equal(valueText(), 'Light')
+    assert.equal(client.calls.select.length, 0)
+    t().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    assert.equal(client.calls.select.length, 1, 'one save on release')
+    assert.deepEqual(client.calls.select[0], { sessionId: 's-1', provider: 'fixture', model: 'three', reasoningEffort: 'low' })
+    assert.equal(t().props['data-dsh-rs-dragging'], undefined)
+    assert.equal(t().props['data-dsh-rs-fraction'], 0, 'snapped to the nearest stop on release')
+    assert.equal(t().props['aria-disabled'], 'true', 'locked while the Host applies it')
+    assert.equal(deck().props['data-dsh-rs-state'], 'saving')
+    assert.equal(valueText(), 'Light', 'the level name stays readable while saving')
+    save.resolve({ ok: true, value: { selected: { reasoningEffort: 'low' } } })
+    await h.settle(render)
+    assert.equal(deck().props['data-dsh-rs-state'], 'ready')
+  } finally { restoreTimers(); restore(); h.unmount() }
 })
 
-test('a pointer move from another pointer id is ignored', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onPointerDown(pointer(xFor(0)))
-  await settle(render)
-  slider().props.onPointerMove({ clientX: xFor(1), pointerId: 99 })
-  await settle(render)
-  assert.equal(valueText(), 'Light')
+test('dragging to the top snapshots the highest stop on release and celebrates briefly; the sparkles and glow clear afterwards', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    const client = startClient()
+    const render = () => client.render()
+    await h.settle(render)
+    track().props.onPointerDown(pointer(xFor(0.5)))
+    track().props.onPointerMove({ clientX: xFor(0.9), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(track().props['data-dsh-rs-fraction'], 0.9, 'thumb is still at the pointer')
+    assert.equal(track().props['data-dsh-rs-burst'], undefined, 'not yet: the drag has not been committed')
+    assert.equal(sparks().length, 0)
+    track().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    assert.deepEqual(client.calls.select, [{ sessionId: 's-1', provider: 'fixture', model: 'three', reasoningEffort: 'xhigh' }])
+    assert.equal(track().props['data-dsh-rs-fraction'], 1, 'snapped to the top stop on release')
+    assert.equal(track().props['data-dsh-rs-burst'], 'true')
+    assert.equal(track().props['data-dsh-rs-dragging'], undefined)
+    assert.equal(sparks().length, 1, 'celebration layer present')
+    assert.equal(hosts().filter(n => n.props?.className === 'dsh-rs-spark').length, 7, 'seven sparks')
+    const textNode = hosts().find(n => n.props?.className === 'dsh-rs-thumb')
+    assert.equal(textIn(textNode.children), '∞', 'top level shows the infinity mark')
+    assert.equal(valueText(), 'Extra high')
+    assert.ok(timers.some(timer => timer.ms === 900 && !timer.cleared), 'one 900ms celebration timer')
+    fireTimers(900)
+    await h.settle(render)
+    assert.equal(track().props['data-dsh-rs-burst'], undefined)
+    assert.equal(sparks().length, 0)
+    assert.equal(textIn(hosts().find(n => n.props?.className === 'dsh-rs-thumb').children), '∞', 'the infinity mark stays after the glow')
+  } finally { restoreTimers(); restore(); h.unmount() }
 })
 
-test('keyboard arrows, Home and End move the slider and save', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } } })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(valueText(), 'Light')
-  let prevented = 0
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() { prevented += 1 }, stopPropagation() {} })
-  await settle(render)
-  assert.equal(prevented, 1)
-  assert.equal(client.calls.select.at(-1).reasoningEffort, 'high')
-  assert.equal(valueText(), 'High')
-  slider().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.at(-1).reasoningEffort, 'xhigh')
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.length, 2, 'clamped at the top: no duplicate save')
-  slider().props.onKeyDown({ key: 'Home', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.at(-1).reasoningEffort, 'low')
-  slider().props.onKeyDown({ key: 'Tab', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.length, 3, 'Tab is left to the browser')
+test('a refused or failed save reverts the thumb, shows an inline notice and never celebrates; retry re-sends', async () => {
+  const restore = h.useDocument()
+  try {
+    let reply = { ok: false, error: { code: 'session/writer-held', message: 'held' } }
+    const client = startClient({ selectModel: async () => reply })
+    const render = () => client.render()
+    await h.settle(render)
+    track().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+    await h.settle(render)
+    assert.equal(client.calls.select.length, 1)
+    assert.equal(client.calls.select[0].reasoningEffort, 'xhigh')
+    assert.equal(track().props['aria-valuenow'], 1, 'reverted to the durable level')
+    assert.equal(sparks().length, 0, 'no celebration for a refused change')
+    assert.equal(track().props['data-dsh-rs-burst'], undefined)
+    assert.ok(textIn(notice().children).includes('另一个 DSH 实例'))
+    assert.equal(deck().props['data-dsh-rs-state'], 'ready')
+    const retry = hosts().find(n => n.props?.className === 'dsh-rs-retry')
+    assert.notEqual(retry, undefined)
+    reply = { ok: true, value: {} }
+    retry.props.onClick()
+    await h.settle(render)
+    assert.equal(client.calls.select.length, 2)
+    assert.equal(track().props['aria-valuenow'], 2)
+    assert.equal(track().props['data-dsh-rs-burst'], 'true')
+    assert.equal(notice(), undefined)
+  } finally { restore(); h.unmount() }
 })
 
-test('a rejected save reverts the thumb and shows the failure with Retry', async () => {
-  resetHarness()
-  let attempts = 0
-  const client = startClient({
-    catalog: THREE_GROUPS,
-    projection: HIGH,
-    selectModel: request => {
-      attempts += 1
-      if (attempts === 1) return { ok: false, error: { code: 'session/writer-held', message: 'session is busy' } }
-      return { ok: true, value: { selected: request } }
-    },
-  })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(valueText(), 'High', 'thumb reverted to the durable value')
-  assert.equal(slider().props['aria-valuenow'], 1)
-  assert.match(alertText(), /无法修改思考强度/)
-  assert.match(alertText(), /另一个 DSH 实例/)
-  assert.equal(hosts().find(node => node.props?.['data-dsh-reasoning-slider'] !== undefined)?.props['data-dsh-rs-alert'], 'true', 'the tooltip is suppressed while the notice is up')
-  assert.equal(control().props['data-dsh-rs-state'], 'ready')
-  const retry = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-retry'))
-  assert.notEqual(retry, undefined, 'retry button is offered')
-  retry.props.onClick()
-  await settle(render)
-  assert.equal(attempts, 2)
-  assert.equal(client.calls.select.at(-1).reasoningEffort, 'low')
-  assert.equal(alertText(), '')
+test('a transport failure and an undefined selection both settle back safely', async () => {
+  const restore = h.useDocument()
+  try {
+    const failing = startClient({ selectModel: async () => { throw new Error('offline') } })
+    await h.settle(() => failing.render())
+    track().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+    await h.settle(() => failing.render())
+    assert.equal(track().props['aria-valuenow'], 1)
+    assert.ok(textIn(notice().children).includes('连接 DSH 失败'))
+    assert.equal(sparks().length, 0)
+    h.unmount()
+
+    const local = startClient({ subagentAddress: { mode: 'listed' } })
+    await h.settle(() => local.render())
+    track().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
+    await h.settle(() => local.render())
+    assert.equal(local.calls.select.length, 0, 'listed subagent children cannot select')
+    assert.equal(track().props['aria-valuenow'], 1, 'preview reverted')
+    assert.equal(notice(), undefined)
+  } finally { restore(); h.unmount() }
 })
 
-test('a rejected save reloads the model catalog so stale stops catch up', async () => {
-  resetHarness()
-  let catalogCalls = 0
-  let fresh = false
-  const reduced = [{ id: 'trae', name: 'Trae', models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', reasoning: { efforts: [EFFORTS[0], EFFORTS[1]], defaultEffort: 'high' } }] }]
-  const client = startClient({
-    catalog: () => { catalogCalls += 1; return { ok: true, value: { groups: fresh ? reduced : GROUPS } } },
-    projection: HIGH,
-    selectModel: () => ({ ok: false, error: { code: 'session/model-unavailable', message: 'does not support reasoning effort "xhigh"' } }),
-  })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(catalogCalls, 1)
-  assert.equal(slider().props['aria-valuemax'], 2)
-  // The provider has already withdrawn xhigh; the browser's catalog is stale.
-  fresh = true
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.match(alertText(), /模型当前不提供这个思考档位/)
-  assert.ok(catalogCalls >= 2, 'catalog was reloaded after the rejection')
-  assert.equal(slider().props['aria-valuemax'], 1, 'the stale third stop is gone')
-  assert.equal(valueText(), 'High')
-  assert.equal(client.calls.select.length, 1)
+test('a stale catalog that refuses the effort is refreshed so the stops catch up', async () => {
+  const restore = h.useDocument()
+  try {
+    let first = true
+    const client = startClient({
+      catalog: () => {
+        if (first) { first = false; return CATALOG }
+        return { ok: true, value: { groups: [{ id: 'fixture', name: 'Fixture', models: [{ id: 'three', name: 'Fixture three level', reasoning: { efforts: THREE.slice(0, 2), defaultEffort: 'high' } }] }], default: { provider: 'fixture', model: 'three' } } }
+      },
+      selectModel: async () => ({ ok: false, error: { code: 'session/model-unavailable', message: 'model does not support reasoning effort xhigh' } }),
+    })
+    const render = () => client.render()
+    await h.settle(render)
+    assert.equal(client.calls.catalog, 1)
+    track().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+    await h.settle(render)
+    assert.equal(client.calls.catalog, 2, 'catalog reloaded after the refusal')
+    assert.equal(track().props['aria-valuemax'], 1, 'the offered stops shrank to what the model really offers')
+    assert.equal(track().props['aria-valuenow'], 1)
+    assert.ok(textIn(notice().children).includes('不提供这个思考档位'))
+    assert.equal(sparks().length, 0)
+  } finally { restore(); h.unmount() }
 })
 
-test('the dismiss button clears the failure notice', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => ({ ok: false, error: { code: 'x/y', message: 'nope' } }) })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.match(alertText(), /无法修改思考强度，请重试。/)
-  const dismiss = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-dismiss'))
-  dismiss.props.onClick()
-  await settle(render)
-  assert.equal(alertText(), '')
-  assert.match(tooltipText(), /拖动调整模型的思考强度/)
+test('a durable projection change clears the optimistic preview and keeps an explicit top level from celebrating on its own', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    let projected = view('three', 'low')
+    const save = deferred()
+    const client = startClient({ projection: () => projected, selectModel: () => save.promise })
+    const render = () => client.render()
+    await h.settle(render)
+    assert.equal(valueText(), 'Light')
+    // Drag from Low to the top and release.
+    track().props.onPointerDown(pointer(xFor(0)))
+    track().props.onPointerMove({ clientX: xFor(0.85), pointerId: 7 })
+    await h.settle(render)
+    track().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    assert.equal(deck().props['data-dsh-rs-state'], 'saving')
+    assert.equal(valueText(), 'Extra high')
+    assert.equal(sparks().length, 0, 'celebration waits for the Host to accept the change')
+    // The Host accepts and its projection moves on: preview hands over to the durable value.
+    projected = view('three', 'xhigh')
+    save.resolve({ ok: true, value: {} })
+    await h.settle(render)
+    assert.equal(deck().props['data-dsh-rs-state'], 'ready')
+    assert.equal(track().props['aria-valuenow'], 2)
+    assert.equal(track().props['data-dsh-rs-burst'], 'true', 'celebrates the accepted arrival')
+    fireTimers(900)
+    await h.settle(render)
+    assert.equal(sparks().length, 0)
+    // Re-opening the deck on a session already at the top does not celebrate.
+    h.unmount()
+    const reopened = startClient({ projection: view('three', 'xhigh') })
+    await h.settle(() => reopened.render())
+    assert.equal(track().props['aria-valuenow'], 2)
+    assert.equal(sparks().length, 0)
+    assert.equal(track().props['data-dsh-rs-burst'], undefined)
+    assert.equal(textIn(hosts().find(n => n.props?.className === 'dsh-rs-thumb').children), '∞')
+  } finally { restoreTimers(); restore(); h.unmount() }
 })
 
-test('a synchronous throw from the remote is reported the same way', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => { throw new Error('socket closed') } })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(valueText(), 'High')
-  assert.match(alertText(), /连接 DSH 失败/)
+test('keyboard: arrows/Home/End/Page keys change the level and commit; unrelated keys are ignored', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    const client = startClient({ projection: view('five', 'medium') })
+    const render = () => client.render()
+    await h.settle(render)
+    assert.equal(track().props['aria-valuemax'], 4)
+    assert.equal(track().props['aria-valuenow'], 1, 'catalog default Medium')
+    const press = async (key) => {
+      let prevented = false
+      track().props.onKeyDown({ key, preventDefault() { prevented = true }, stopPropagation() {} })
+      await h.settle(render)
+      return prevented
+    }
+    assert.equal(await press('ArrowRight'), true)
+    assert.equal(track().props['aria-valuenow'], 2)
+    assert.equal(valueText(), 'High')
+    assert.equal(client.calls.select.length, 1)
+    assert.equal(client.calls.select[0].reasoningEffort, 'high')
+    assert.equal(await press('End'), true)
+    assert.equal(track().props['aria-valuenow'], 4)
+    assert.equal(valueText(), 'Max')
+    assert.equal(track().props['data-dsh-rs-burst'], 'true')
+    assert.equal(sparks().length, 1)
+    assert.equal(await press('Home'), true)
+    assert.equal(track().props['aria-valuenow'], 0)
+    assert.equal(sparks().length, 0, 'leaving the top clears the celebration')
+    assert.equal(track().props['data-dsh-rs-burst'], undefined)
+    assert.equal(await press('PageUp'), true)
+    assert.equal(track().props['aria-valuenow'], 1)
+    assert.equal(await press('a'), false)
+    assert.equal(client.calls.select.length, 4)
+    fireTimers(900)
+  } finally { restoreTimers(); restore(); h.unmount() }
 })
 
-test('a model without reasoning metadata shows the unsupported state and no track', async () => {
-  resetHarness()
-  const groups = [{ id: 'trae', name: 'Trae', models: [{ id: 'plain-model', name: 'Plain' }] }]
-  const client = startClient({ catalog: { ok: true, value: { groups } }, projection: { lastUsed: { provider: 'trae', model: 'plain-model' }, next: { provider: 'trae', model: 'plain-model' } } })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(slider(), undefined)
-  assert.equal(control().props['data-dsh-rs-state'], 'unsupported')
-  const placeholder = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-empty'))
-  assert.equal(placeholder?.props.role, 'status', 'a visible placeholder holds the row, not a zero-width control')
-  assert.equal(placeholder?.props.title, '当前模型没有提供可调的思考档位。')
-  assert.equal(tooltipText(), '当前模型没有提供可调的思考档位。')
-  assert.equal(alertText(), '', 'an unadjustable model is a quiet state, not an error')
+test('disabled slider ignores pointer and keyboard input', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient({ projection: view('single', 'high') })
+    await h.settle(() => client.render())
+    let prevented = false
+    track().props.onKeyDown({ key: 'ArrowLeft', preventDefault() { prevented = true }, stopPropagation() {} })
+    track().props.onPointerDown(pointer(xFor(0.2)))
+    await h.settle(() => client.render())
+    assert.equal(prevented, false)
+    assert.equal(client.calls.select.length, 0)
+    assert.equal(track().props['data-dsh-rs-dragging'], undefined)
+  } finally { restore(); h.unmount() }
 })
 
-test('a single offered level is shown but not draggable and never saves', async () => {
-  resetHarness()
-  const groups = [{ id: 'trae', name: 'Trae', models: [{ id: 'fixed', name: 'Fixed', reasoning: { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' } }] }]
-  const client = startClient({ catalog: { ok: true, value: { groups } }, projection: { lastUsed: { provider: 'trae', model: 'fixed', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'fixed', reasoningEffort: 'high' } } })
-  const render = () => client.render({})
-  await settle(render)
-  const track = slider()
-  assert.notEqual(track, undefined)
-  assert.equal(track.props['aria-disabled'], 'true')
-  assert.equal(track.props.tabIndex, -1)
-  assert.equal(valueText(), 'High')
-  assert.match(tooltipText(), /只提供一个思考档位/)
-  track.props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  track.props.onPointerDown(pointer(xFor(0.5)))
-  await settle(render)
-  assert.equal(client.calls.select.length, 0)
+test('English locale copy is used when the active locale is English and switches live', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient({ locale: 'en' })
+    await h.settle(() => client.render())
+    assert.equal(track().props['aria-label'], 'Reasoning effort')
+    assert.equal(track().props['aria-valuetext'], 'High reasoning effort')
+    assert.equal(teamSwitch().props['aria-label'], 'Agent teamwork')
+    assert.ok(textIn(hosts().find(n => n.props?.className === 'dsh-rs-level-label').children).includes('Reasoning level'))
+    client.setLocale('zh-CN')
+    await h.settle(() => client.render())
+    assert.equal(track().props['aria-label'], '思考强度')
+    assert.equal(teamSwitch().props['aria-label'], '智能体团队协作')
+  } finally { restore(); h.unmount() }
 })
 
-test('a failed catalog load leaves the control quiet, not crashed', async () => {
-  resetHarness()
-  const client = startClient({ catalog: { ok: false, error: { code: 'models/unavailable', message: 'offline' } }, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214' } } })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(slider(), undefined)
-  assert.equal(control().props['data-dsh-rs-state'], 'unsupported')
+test('agent teamwork is a direct switch in the deck: on saves immediately; off asks first when a selection was recorded', async () => {
+  const restore = h.useDocument()
+  try {
+    let team = { enabled: false }
+    let projected = view('three', 'high')
+    const first = deferred()
+    const pendingSaves = [first.promise]
+    const client = startClient({ team: () => team, projection: () => projected, setEnabled: async () => { const p = pendingSaves.shift(); return p ?? { ok: true, value: {} } } })
+    const render = () => client.render()
+    await h.settle(render)
+    assert.equal(teamSwitch().props['aria-checked'], 'false')
+    // Turn on: no confirmation, one Host call, optimistic until the projection catches up.
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.equal(teamSwitch().props['aria-checked'], 'true')
+    assert.equal(teamSwitch().props['data-dsh-rs-team-pending'], 'true')
+    assert.deepEqual(client.calls.setEnabled, [{ sessionId: 's-1', enabled: true }])
+    team = { enabled: true }
+    first.resolve({ ok: true, value: {} })
+    await h.settle(render)
+    assert.equal(teamSwitch().props['aria-checked'], 'true')
+    assert.equal(teamSwitch().props['data-dsh-rs-team-pending'], undefined)
+    // Turn off mid-conversation: dismisses the picker and opens the confirmation instead of saving straight away.
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.equal(client.calls.setEnabled.length, 1, 'no save until confirmed')
+    assert.equal(client.calls.dismissed, 1)
+    assert.notEqual(portal(), undefined, 'dialog is portaled to the document body')
+    assert.equal(portal().props.target, h.document.body)
+    const d = dialog()
+    assert.notEqual(d, undefined)
+    const alert = hosts().find(n => n.props?.role === 'alertdialog')
+    assert.notEqual(alert, undefined)
+    assert.equal(alert.props['aria-modal'], 'true')
+    assert.ok(alert.props['aria-labelledby'])
+    assert.ok(alert.props['aria-describedby'])
+    assert.ok(textIn(d.children).includes('确认关闭智能体团队协作？'))
+    // Cancel: dialog closes, nothing saved, teamwork still on.
+    const cancel = hosts().find(n => n.props?.className === 'dsh-rs-btn')
+    cancel.props.onClick()
+    await h.settle(render)
+    assert.equal(dialog(), undefined)
+    assert.equal(client.calls.setEnabled.length, 1)
+    assert.equal(teamSwitch().props['aria-checked'], 'true')
+    // Turn off again and confirm.
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.notEqual(dialog(), undefined)
+    const confirm = hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary')
+    const pendingOff = deferred()
+    pendingSaves.push(pendingOff.promise)
+    confirm.props.onClick()
+    await h.settle(render)
+    assert.deepEqual(client.calls.setEnabled[1], { sessionId: 's-1', enabled: false })
+    const saving = hosts().find(n => n.props?.className === 'dsh-rs-dialog')
+    assert.equal(saving.props['data-dsh-rs-dialog-state'], 'saving')
+    assert.equal(hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary').props.disabled, true)
+    team = { enabled: false }
+    pendingOff.resolve({ ok: true, value: {} })
+    await h.settle(render)
+    assert.equal(dialog(), undefined)
+    assert.equal(teamSwitch().props['aria-checked'], 'false')
+  } finally { restore(); h.unmount() }
 })
 
-test('a locked composer disables the track', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  const render = () => client.render({ locked: true })
-  await settle(render)
-  assert.equal(slider().props['aria-disabled'], 'true')
-  slider().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.length, 0)
+test('turning teamwork off in a fresh session with no recorded selection saves without a confirmation', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient({ team: { enabled: true }, projection: { lastUsed: null, next: null } })
+    await h.settle(() => client.render())
+    assert.equal(teamSwitch().props['aria-checked'], 'true')
+    teamSwitch().props.onClick()
+    await h.settle(() => client.render())
+    assert.deepEqual(client.calls.setEnabled, [{ sessionId: 's-1', enabled: false }])
+    assert.equal(dialog(), undefined)
+  } finally { restore(); h.unmount() }
 })
 
-test('a continuable subagent routes through selectModelByUser with its own child id', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, subagentAddress: { mode: 'continuable', parentSessionId: 'parent-1' } })
-  const render = () => client.render({ sessionId: 'child-9' })
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.length, 0)
-  assert.equal(client.calls.byUser.length, 1)
-  assert.deepEqual(client.calls.byUser[0], { childSessionId: 'child-9', provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' })
+test('teamwork failures surface as a toast when the picker can report, and as an inline notice inside the dialog', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient({ team: { enabled: false }, setEnabled: async () => ({ ok: false, error: { code: 'agent-team/failed', message: 'disk full' } }) })
+    const render = () => client.render()
+    await h.settle(render)
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.deepEqual(client.calls.reported, ['无法确认智能体团队协作设置已保存，请重试：disk full'])
+    assert.equal(teamSwitch().props['data-dsh-rs-team-pending'], undefined, 'pending clears after the failure')
+    assert.equal(teamSwitch().props['aria-checked'], 'false', 'stays at the durable value')
+    h.unmount()
+
+    // Confirmation path: a rejected disable stays in the dialog with the error and re-enables its buttons.
+    const second = startClient({ team: { enabled: true }, setEnabled: async () => ({ ok: false, error: { code: 'agent-team/failed', message: 'nope' } }) })
+    await h.settle(() => second.render())
+    teamSwitch().props.onClick()
+    await h.settle(() => second.render())
+    const confirm = hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary')
+    confirm.props.onClick()
+    await h.settle(() => second.render())
+    const d = dialog()
+    assert.notEqual(d, undefined, 'dialog stays open on failure')
+    assert.equal(hosts().find(n => n.props?.className === 'dsh-rs-dialog').props['data-dsh-rs-dialog-state'], 'failed')
+    assert.ok(textIn(d.children).includes('无法确认智能体团队协作设置已保存，请重试：nope'))
+    assert.equal(hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary').props.disabled, false)
+    // Escape closes the dialog without saving.
+    const keyListener = h.document.documentListeners.find(l => l.type === 'keydown')
+    assert.notEqual(keyListener, undefined)
+    let stopped = false
+    keyListener.fn({ key: 'Escape', preventDefault() {}, stopPropagation() { stopped = true } })
+    await h.settle(() => second.render())
+    assert.equal(dialog(), undefined)
+    assert.equal(stopped, true)
+  } finally { restore(); h.unmount() }
 })
 
-test('an addressed subagent never saves and reverts', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, subagentAddress: { mode: 'addressed', parentSessionId: 'parent-1' } })
-  const render = () => client.render({ sessionId: 'child-9' })
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.length, 0)
-  assert.equal(client.calls.byUser.length, 0)
-  assert.equal(valueText(), 'High')
+test('teamwork is hidden for subagent sessions the way the shipped option was', async () => {
+  const restore = h.useDocument()
+  try {
+    const addressed = startClient()
+    await open(addressed, { useSession: selector => selector({ subagent: { id: 'child' } }) })
+    assert.equal(teamSwitch(), undefined)
+    assert.notEqual(track(), undefined, 'the slider still works for an addressed child')
+    h.unmount()
+    const listed = startClient()
+    await open(listed, { useSessions: selector => selector({ byId: { 's-1': { origin: 'subagent' } } }) })
+    assert.equal(teamSwitch(), undefined)
+    h.unmount()
+    const noProjection = startClient({ team: 'missing' })
+    await open(noProjection)
+    assert.equal(teamSwitch(), undefined, 'hidden when the Host exposes no agentTeam projection')
+  } finally { restore(); h.unmount() }
 })
 
-test('switching language updates the caption, aria text and tooltip live', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(slider().props['aria-label'], '思考强度')
-  assert.equal(client.registration.def.label(), '思考')
-  client.setLocale('en')
-  await settle(render)
-  assert.equal(slider().props['aria-label'], 'Reasoning effort')
-  assert.equal(slider().props['aria-valuetext'], 'High reasoning effort')
-  assert.equal(client.registration.def.label(), 'Reasoning')
-  assert.match(tooltipText(), /next model request/)
-  assert.equal(valueText(), 'High')
-  assert.notEqual(slider(), undefined, 'control survived the language switch')
+test('keyboard focus order inside the root pane: the hidden native rows are skipped and the slider takes its own arrows', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    await h.settle(() => client.render())
+    const listener = h.menu.listeners.find(l => l.type === 'keydown')
+    assert.notEqual(listener, undefined)
+    assert.equal(listener.capture, true, 'capture phase, ahead of the shipped root handler')
+    const model = { focus() { h.document.activeElement = model }, disabled: false, tabIndex: 0 }
+    h.modelButton = model
+    const t = track()
+    const sw = teamSwitch()
+    const trackEl = t.element
+    const switchEl = sw.element
+    assert.notEqual(trackEl, undefined, 'track ref is attached')
+    assert.notEqual(switchEl, undefined, 'switch ref is attached')
+    const press = (key, shiftKey = false) => {
+      let prevented = false
+      let stopped = false
+      listener.fn({ key, shiftKey, isComposing: false, preventDefault() { prevented = true }, stopPropagation() { stopped = true } })
+      return { prevented, stopped }
+    }
+    // From the model row, ArrowDown moves to the slider; ArrowUp from the model wraps to the switch.
+    h.document.activeElement = model
+    let r = press('ArrowDown')
+    assert.deepEqual(r, { prevented: true, stopped: true })
+    assert.equal(h.document.activeElement, trackEl)
+    // On the slider the arrow keys belong to the slider itself (they change the
+    // level), so they are never stolen for the focus walk.
+    r = press('ArrowUp')
+    assert.equal(h.document.activeElement, trackEl)
+    assert.deepEqual(r, { prevented: false, stopped: false })
+    r = press('ArrowDown')
+    assert.equal(h.document.activeElement, trackEl)
+    assert.deepEqual(r, { prevented: false, stopped: false })
+    // From the model row, ArrowUp wraps to the switch; from the switch, ArrowDown wraps back to the model row.
+    h.document.activeElement = model
+    r = press('ArrowUp')
+    assert.deepEqual(r, { prevented: true, stopped: true })
+    assert.equal(h.document.activeElement, switchEl, 'wraps backwards')
+    r = press('ArrowDown')
+    assert.equal(h.document.activeElement, model, 'wraps forwards')
+    // Tab from the slider goes to the switch; Shift+Tab goes back to the model row.
+    h.document.activeElement = trackEl
+    r = press('Tab')
+    assert.deepEqual(r, { prevented: true, stopped: true })
+    assert.equal(h.document.activeElement, switchEl)
+    h.document.activeElement = trackEl
+    press('Tab', true)
+    assert.equal(h.document.activeElement, model)
+    // Tab from the switch dismisses the picker; Shift+Tab returns to the slider.
+    h.document.activeElement = switchEl
+    press('Tab', true)
+    assert.equal(h.document.activeElement, trackEl)
+    h.document.activeElement = switchEl
+    press('Tab')
+    assert.equal(client.calls.dismissed, 1)
+    // Unrelated keys and focus outside the deck (the trigger) are left to the shipped handler.
+    const before = client.calls.dismissed
+    r = press('Escape')
+    assert.deepEqual(r, { prevented: false, stopped: false })
+    h.document.activeElement = { tagName: 'BUTTON' }
+    r = press('ArrowDown')
+    assert.deepEqual(r, { prevented: false, stopped: false })
+    assert.equal(client.calls.dismissed, before)
+  } finally { restore(); h.unmount() }
 })
-
-test('without a session id the control renders nothing', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: undefined })
-  await settle(() => client.render({ sessionId: undefined }))
-  assert.equal(slider(), undefined)
-  assert.equal(control(), undefined)
-})
-
-test('the projection moving after a save keeps the optimistic thumb until it arrives', async () => {
-  resetHarness()
-  let projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } }
-  const client = startClient({ catalog: THREE_GROUPS, projection: () => projection })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(valueText(), 'Extra high')
-  // The Host now reports the new selection as a fresh projection snapshot.
-  projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } }
-  rerenderScheduled = true
-  await settle(render)
-  assert.equal(valueText(), 'Extra high')
-  assert.equal(control().props['data-dsh-rs-explicit'], 'true')
-})
-
-test('a default (not explicitly set) selection shows the adapter default and clears on a new route', async () => {
-  resetHarness()
-  const groups = [
-    { id: 'trae', name: 'Trae', models: [{ id: 'm1', name: 'M1', reasoning: { efforts: EFFORTS, defaultEffort: 'high' } }] },
-    { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'm2', name: 'M2', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }], defaultEffort: 'low' } }] },
-  ]
-  let projection = { lastUsed: { provider: 'trae', model: 'm1' }, next: { provider: 'trae', model: 'm1' } }
-  const client = startClient({ catalog: { ok: true, value: { groups } }, projection: () => projection })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(valueText(), 'High')
-  assert.equal(control().props['data-dsh-rs-explicit'], 'false')
-  // Save an explicit level, then switch the model in the built-in picker.
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.at(-1).reasoningEffort, 'xhigh')
-  projection = { lastUsed: { provider: 'deepseek', model: 'm2' }, next: { provider: 'deepseek', model: 'm2' } }
-  rerenderScheduled = true
-  await settle(render)
-  assert.equal(valueText(), 'Low', 'new model shows its own default')
-  assert.equal(slider().props['aria-valuemax'], 1)
-  assert.equal(control().props['data-dsh-rs-explicit'], 'false')
-})
-
-test('a save still in flight when the model changes is ignored when it settles', async () => {
-  resetHarness()
-  let settleSave
-  const groups = [
-    { id: 'trae', name: 'Trae', models: [{ id: 'm1', name: 'M1', reasoning: { efforts: EFFORTS, defaultEffort: 'high' } }] },
-    { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'm2', name: 'M2', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }], defaultEffort: 'low' } }] },
-  ]
-  let projection = { lastUsed: { provider: 'trae', model: 'm1', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'm1', reasoningEffort: 'high' } }
-  const client = startClient({ catalog: { ok: true, value: { groups } }, projection: () => projection, selectModel: request => new Promise(resolve => { settleSave = () => resolve({ ok: false, error: { code: 'session/writer-held', message: 'busy' } }) }) })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(control().props['data-dsh-rs-state'], 'saving')
-  projection = { lastUsed: { provider: 'deepseek', model: 'm2' }, next: { provider: 'deepseek', model: 'm2' } }
-  rerenderScheduled = true
-  await settle(render)
-  assert.equal(valueText(), 'Low')
-  assert.equal(control().props['data-dsh-rs-state'], 'ready')
-  // The old route's save now fails; it must not surface against the new model.
-  settleSave()
-  await settle(render)
-  assert.equal(alertText(), '')
-  assert.equal(valueText(), 'Low')
-})
-
-test('an unrecorded session follows the catalog default selection, including its saved effort', async () => {
-  resetHarness()
-  const catalog = {
-    ok: true,
-    value: {
-      default: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' },
-      groups: GROUPS,
-    },
-  }
-  const client = startClient({ catalog, projection: null })
-  const render = () => client.render({})
-  await settle(render)
-  assert.equal(valueText(), 'Light', 'the deployment default effort is shown')
-  assert.equal(slider().props['aria-valuenow'], 0)
-  assert.equal(control().props['data-dsh-rs-explicit'], 'false', 'a catalog default is not a per-session choice')
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(client.calls.select.length, 1)
-  assert.deepEqual(client.calls.select[0], { sessionId: 's-1', provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' })
-})
-
-test('a subagent session never falls back to the catalog default', async () => {
-  resetHarness()
-  const catalog = {
-    ok: true,
-    value: {
-      default: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' },
-      groups: GROUPS,
-    },
-  }
-  const client = startClient({ catalog, projection: null, subagentAddress: { mode: 'continuable', parentSessionId: 'p' } })
-  const render = () => client.render({ sessionId: 'child-1' })
-  await settle(render)
-  assert.equal(slider(), undefined)
-  assert.equal(control().props['data-dsh-rs-state'], 'unsupported')
-})
-
-test('a successful save clears an older failure notice', async () => {
-  resetHarness()
-  let attempts = 0
-  const client = startClient({
-    catalog: THREE_GROUPS,
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } },
-    selectModel: request => {
-      attempts += 1
-      if (attempts === 1) throw new Error('Failed to fetch')
-      return { ok: true, value: { selected: request } }
-    },
-  })
-  const render = () => client.render({})
-  await settle(render)
-  // First key: High, transport fails -> notice with Retry.
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.match(alertText(), /连接 DSH 失败/)
-  // Second key: one stop up from the reverted Light, succeeds -> the stale notice must be gone.
-  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(valueText(), 'High')
-  assert.equal(client.calls.select[1].reasoningEffort, 'high')
-  assert.equal(alertText(), '')
-  assert.equal(hosts().find(node => node.props?.['data-dsh-reasoning-slider'] !== undefined)?.props['data-dsh-rs-alert'], undefined)
-  assert.equal(client.calls.select.length, 2)
-})
-
-test('Retry re-sends the level that failed, not wherever the thumb sits now', async () => {
-  resetHarness()
-  let attempts = 0
-  let projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } }
-  const client = startClient({
-    catalog: THREE_GROUPS,
-    projection: () => projection,
-    selectModel: request => {
-      attempts += 1
-      if (attempts === 1) return { ok: false, error: { code: 'session/writer-held', message: 'busy' } }
-      return { ok: true, value: { selected: request } }
-    },
-  })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(valueText(), 'Light', 'reverted')
-  assert.match(alertText(), /另一个 DSH 实例/)
-  // Meanwhile the shipped picker moves the session elsewhere.
-  projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } }
-  rerenderScheduled = true
-  await settle(render)
-  assert.equal(valueText(), 'High')
-  const retry = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-retry'))
-  assert.notEqual(retry, undefined)
-  retry.props.onClick()
-  await settle(render)
-  assert.equal(client.calls.select.length, 2)
-  assert.equal(client.calls.select[1].reasoningEffort, 'xhigh', 'Retry asks for the level that failed')
-})
-
-test('the pending caption and spinner are rendered inside the value column', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => new Promise(() => {}) })
-  const render = () => client.render({})
-  await settle(render)
-  slider().props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
-  await settle(render)
-  assert.equal(control().props['data-dsh-rs-state'], 'saving')
-  const valueNode = hosts().find(node => node.props?.['data-dsh-rs-value'] !== undefined)
-  const classes = flatten(valueNode.children).map(n => typeof n === 'string' ? n : n.props?.className ?? '')
-  assert.ok(classes.some(c => c.includes('dsh-rs-spinner')), 'spinner is in flow inside the value column')
-  assert.ok(classes.some(c => c.includes('dsh-rs-pending')), 'pending text follows the spinner')
-  assert.match(valueText(), /正在应用…/)
-  // A failure notice carries a measured, viewport-clamped placement once the DOM can be measured.
-  // (Without a DOM rect the notice stays in its CSS fallback position.)
-})
-
-test('the stylesheet is removed and store subscriptions released when the plugin unloads', async () => {
-  resetHarness()
-  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
-  await settle(() => client.render({}))
-  assert.equal(head.appended.length, 1)
-  // The style cleanup is owned by ctx.effect; calling it removes the element.
-  const cleanup = client.ctx.effect(() => { const el = head.appended[0]; return () => { head.remove(el) } })
-  cleanup()
-  assert.equal(head.appended.length, 0)
+test('unmounting the deck clears pending work so a late answer cannot update a dead component', async () => {
+  const restore = h.useDocument()
+  try {
+    const late = deferred()
+    const client = startClient({ selectModel: () => late.promise })
+    await h.settle(() => client.render())
+    track().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+    await h.settle(() => client.render())
+    assert.equal(client.calls.select.length, 1)
+    h.unmount()
+    late.resolve({ ok: false, error: { code: 'x', message: 'late' } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.tree.length, 0)
+    // A fresh mount starts clean.
+    const fresh = startClient()
+    await h.settle(() => fresh.render())
+    assert.equal(valueText(), 'High')
+    assert.equal(notice(), undefined)
+  } finally { restore(); h.unmount() }
 })
