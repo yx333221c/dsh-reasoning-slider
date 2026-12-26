@@ -58,7 +58,7 @@ export function buildClientSource() {
     '    const COPY = core.COPY',
     '    function copyFor(locale) { return String(locale ?? \'\').toLowerCase().startsWith(\'zh\') ? COPY.zh : COPY.en }',
     '    return {',
-    "      inject: ['slots', 'locale'],",
+    "      inject: ['slots', 'locale', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.subagents'],",
     '      apply(ctx) {',
     '        const ports = {',
     '          async readCatalog() {',

@@ -350,6 +350,7 @@ function createSliderPlugin(React, require, core) {
           publish({ status: 'ready', value: result, error: null })
           return result
         }).catch((error) => {
+          try { console.warn('[reasoning-slider] could not load the model catalog:', error) } catch {}
           publish({ status: 'error', value: previous, error: error instanceof Error ? error.message : String(error) })
           return null
         }).finally(() => { inflight = undefined })
@@ -758,7 +759,7 @@ function createSliderPlugin(React, require, core) {
     const COPY = core.COPY
     function copyFor(locale) { return String(locale ?? '').toLowerCase().startsWith('zh') ? COPY.zh : COPY.en }
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.subagents'],
       apply(ctx) {
         const ports = {
           async readCatalog() {
