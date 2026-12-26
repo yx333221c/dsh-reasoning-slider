@@ -114,7 +114,7 @@ function renderNode(node, path, out) {
   if (Array.isArray(node)) { node.forEach((child, index) => renderNode(child, `${path}/${index}`, out)); return }
   if (typeof node.type === 'function') {
     const instance = instances.get(path) ?? { hooks: [] }
-    if (instance.type !== node.type) { for (const hook of instance.hooks) { try { hook?.unsubscribe?.(); hook?.cleanup?.() } catch {} } ; instance.hooks = []; instance.type = node.type }
+    if (instance.type !== node.type) { for (const hook of instance.hooks) { try { hook?.cleanup?.() } catch {} } ; instance.hooks = []; instance.type = node.type }
     instance.cursor = 0
     instances.set(path, instance)
     const previous = currentInstance
@@ -171,7 +171,7 @@ async function settle(render) {
 const hosts = () => flatten(lastTree)
 const slider = () => hosts().find(node => node.props?.role === 'slider')
 const control = () => hosts().find(node => typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('dsh-rs-control'))
-/** All descendant text of a host node, including nested host elements. */
+/** All descendant text of a host node's children, including nested host elements. */
 function textIn(node) {
   if (node === null || node === undefined) return ''
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -239,7 +239,7 @@ function startClient({ catalog, projection, selectModel, selectModelByUser, suba
 }
 
 function resetHarness() {
-  // Unmount in the same way a real unmount runs cleanups: every effect with a
+  // Unmount the way a real unmount runs cleanups: every effect with a
   // cleanup, then every store subscription. Hooks keep their closures in a
   // map, so a new component instance must start from a clean map.
   for (const instance of instances.values()) {
@@ -260,6 +260,8 @@ const EFFORTS = [
   { id: 'xhigh', name: 'Extra high' },
 ]
 const GROUPS = [{ id: 'trae', name: 'Trae', models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', reasoning: { efforts: EFFORTS, defaultEffort: 'high' } }] }]
+const HIGH = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } }
+const THREE_GROUPS = { ok: true, value: { groups: GROUPS } }
 
 function pointer(clientX) {
   return { clientX, pointerId: 7, button: 0, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {}, releasePointerCapture() {} } }
@@ -269,7 +271,7 @@ const xFor = fraction => 108 + fraction * 104
 
 test('renders label, value caption and track from the selected model metadata', async () => {
   resetHarness()
-  const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
+  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
   await settle(() => client.render({}))
   assert.equal(client.calls.catalog, 1)
   const track = slider()
@@ -278,31 +280,33 @@ test('renders label, value caption and track from the selected model metadata', 
   assert.equal(track.props['aria-valuemax'], 2)
   assert.equal(track.props['aria-valuetext'], 'Extra high 思考强度')
   assert.equal(track.props['aria-label'], '思考强度')
+  assert.equal(track.props.role, 'slider')
   assert.equal(valueText(), 'Extra high')
   assert.equal(control().props['data-dsh-rs-explicit'], 'true')
   assert.equal(head.appended.length, 1, 'one stylesheet installed')
   assert.equal(head.appended[0].dataset.dshReasoningSlider, '')
   assert.ok(head.appended[0].textContent.includes('--dsw-alias-brand-primary'))
+  // The stylesheet references theme tokens only, never a literal palette colour as its value.
+  const css = head.appended[0].textContent
+  assert.doesNotMatch(css.replace(/var\([^)]*\)/g, ''), /#[0-9a-f]{3,8}\b|rgba?\(/i, 'colours come from theme tokens, fallbacks only')
 })
 
 test('dragging previews without saving, and one release saves one selection', async () => {
   resetHarness()
   let resolveSave
   const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
+    catalog: THREE_GROUPS,
+    projection: HIGH,
     selectModel: request => new Promise(resolve => { resolveSave = () => resolve({ ok: true, value: { selected: request } }) }),
   })
   const render = () => client.render({})
   await settle(render)
   assert.equal(valueText(), 'High')
-  const track = slider()
-  track.props.onPointerDown(pointer(xFor(0)))
+  slider().props.onPointerDown(pointer(xFor(0)))
   await settle(render)
   assert.equal(valueText(), 'Light', 'preview follows the pointer')
   assert.equal(client.calls.select.length, 0, 'no save while dragging')
-  const move = slider()
-  move.props.onPointerMove({ clientX: xFor(1), pointerId: 7 })
+  slider().props.onPointerMove({ clientX: xFor(1), pointerId: 7 })
   await settle(render)
   assert.equal(valueText(), 'Extra high')
   assert.equal(client.calls.select.length, 0)
@@ -311,22 +315,19 @@ test('dragging previews without saving, and one release saves one selection', as
   assert.equal(client.calls.select.length, 1)
   assert.deepEqual(client.calls.select[0], { sessionId: 's-1', provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' })
   assert.equal(valueText(), '正在应用…')
+  assert.equal(control().props['data-dsh-rs-state'], 'saving')
+  assert.equal(slider().props['aria-disabled'], 'true')
   resolveSave()
   await settle(render)
   assert.equal(valueText(), 'Extra high')
   assert.equal(alertText(), '')
 })
 
-test('a pointer down and release on another stop sends one request', async () => {
+test('drag away and back to the starting stop saves nothing', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
   const render = () => client.render({})
   await settle(render)
-  // Drag away from the current stop and come back before releasing: the
-  // interaction started and ended on the same stop, so nothing is saved.
   slider().props.onPointerDown(pointer(xFor(1)))
   await settle(render)
   assert.equal(client.calls.select.length, 0, 'pressing the thumb alone saves nothing')
@@ -340,22 +341,45 @@ test('a pointer down and release on another stop sends one request', async () =>
   await settle(render)
   assert.equal(client.calls.select.length, 0, 'releasing where the drag started saves nothing')
   assert.equal(valueText(), 'Extra high')
-  // A fresh press on another stop commits that stop on release.
+})
+
+test('a press on another stop previews it and commits it on release', async () => {
+  resetHarness()
+  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'xhigh' } } })
+  const render = () => client.render({})
+  await settle(render)
   slider().props.onPointerDown(pointer(xFor(0.12)))
   await settle(render)
   assert.equal(valueText(), 'Light', 'preview of the pressed stop')
+  assert.equal(client.calls.select.length, 0)
   slider().props.onPointerUp({ clientX: xFor(0.12), pointerId: 7 })
   await settle(render)
   assert.equal(client.calls.select.length, 1)
   assert.equal(client.calls.select[0].reasoningEffort, 'low')
 })
 
+test('a second press on the optimistic thumb after a save does not re-save or revert', async () => {
+  resetHarness()
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
+  const render = () => client.render({})
+  await settle(render)
+  slider().props.onPointerDown(pointer(xFor(0)))
+  await settle(render)
+  slider().props.onPointerUp({ clientX: xFor(0), pointerId: 7 })
+  await settle(render)
+  assert.equal(client.calls.select.length, 1)
+  // The Host has not yet delivered the projection update; the thumb is optimistic.
+  slider().props.onPointerDown(pointer(xFor(0)))
+  await settle(render)
+  slider().props.onPointerUp({ clientX: xFor(0), pointerId: 7 })
+  await settle(render)
+  assert.equal(client.calls.select.length, 1, 'same value as the accepted one: no duplicate request')
+  assert.equal(valueText(), 'Light')
+})
+
 test('releasing on the stop already in effect sends nothing', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
   const render = () => client.render({})
   await settle(render)
   slider().props.onPointerDown(pointer(xFor(0)))
@@ -372,10 +396,7 @@ test('releasing on the stop already in effect sends nothing', async () => {
 
 test('pointer cancel reverts the preview without saving', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
   const render = () => client.render({})
   await settle(render)
   slider().props.onPointerDown(pointer(xFor(0)))
@@ -387,12 +408,21 @@ test('pointer cancel reverts the preview without saving', async () => {
   assert.equal(client.calls.select.length, 0)
 })
 
+test('a pointer move from another pointer id is ignored', async () => {
+  resetHarness()
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
+  const render = () => client.render({})
+  await settle(render)
+  slider().props.onPointerDown(pointer(xFor(0)))
+  await settle(render)
+  slider().props.onPointerMove({ clientX: xFor(1), pointerId: 99 })
+  await settle(render)
+  assert.equal(valueText(), 'Light')
+})
+
 test('keyboard arrows, Home and End move the slider and save', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' } } })
   const render = () => client.render({})
   await settle(render)
   assert.equal(valueText(), 'Light')
@@ -420,8 +450,8 @@ test('a rejected save reverts the thumb and shows the failure with Retry', async
   resetHarness()
   let attempts = 0
   const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
+    catalog: THREE_GROUPS,
+    projection: HIGH,
     selectModel: request => {
       attempts += 1
       if (attempts === 1) return { ok: false, error: { code: 'session/writer-held', message: 'session is busy' } }
@@ -437,6 +467,7 @@ test('a rejected save reverts the thumb and shows the failure with Retry', async
   assert.match(alertText(), /无法修改思考强度/)
   assert.match(alertText(), /另一个 DSH 实例/)
   assert.equal(hosts().find(node => node.props?.['data-dsh-reasoning-slider'] !== undefined)?.props['data-dsh-rs-alert'], 'true', 'the tooltip is suppressed while the notice is up')
+  assert.equal(control().props['data-dsh-rs-state'], 'ready')
   const retry = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-retry'))
   assert.notEqual(retry, undefined, 'retry button is offered')
   retry.props.onClick()
@@ -446,13 +477,24 @@ test('a rejected save reverts the thumb and shows the failure with Retry', async
   assert.equal(alertText(), '')
 })
 
+test('the dismiss button clears the failure notice', async () => {
+  resetHarness()
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => ({ ok: false, error: { code: 'x/y', message: 'nope' } }) })
+  const render = () => client.render({})
+  await settle(render)
+  slider().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.match(alertText(), /nope/)
+  const dismiss = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-dismiss'))
+  dismiss.props.onClick()
+  await settle(render)
+  assert.equal(alertText(), '')
+  assert.equal(tooltipText().startsWith('修改将在'), true)
+})
+
 test('a synchronous throw from the remote is reported the same way', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
-    selectModel: () => { throw new Error('socket closed') },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => { throw new Error('socket closed') } })
   const render = () => client.render({})
   await settle(render)
   slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
@@ -487,7 +529,9 @@ test('a single offered level is shown but not draggable and never saves', async 
   assert.equal(track.props['aria-disabled'], 'true')
   assert.equal(track.props.tabIndex, -1)
   assert.equal(valueText(), 'High')
+  assert.match(tooltipText(), /只提供一个思考档位/)
   track.props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  track.props.onPointerDown(pointer(xFor(0.5)))
   await settle(render)
   assert.equal(client.calls.select.length, 0)
 })
@@ -503,19 +547,18 @@ test('a failed catalog load leaves the control quiet, not crashed', async () => 
 
 test('a locked composer disables the track', async () => {
   resetHarness()
-  const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } } })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
   const render = () => client.render({ locked: true })
   await settle(render)
   assert.equal(slider().props['aria-disabled'], 'true')
+  slider().props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.equal(client.calls.select.length, 0)
 })
 
 test('a continuable subagent routes through selectModelByUser with its own child id', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
-    subagentAddress: { mode: 'continuable', parentSessionId: 'parent-1' },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, subagentAddress: { mode: 'continuable', parentSessionId: 'parent-1' } })
   const render = () => client.render({ sessionId: 'child-9' })
   await settle(render)
   slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
@@ -527,11 +570,7 @@ test('a continuable subagent routes through selectModelByUser with its own child
 
 test('an addressed subagent never saves and reverts', async () => {
   resetHarness()
-  const client = startClient({
-    catalog: { ok: true, value: { groups: GROUPS } },
-    projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } },
-    subagentAddress: { mode: 'addressed', parentSessionId: 'parent-1' },
-  })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, subagentAddress: { mode: 'addressed', parentSessionId: 'parent-1' } })
   const render = () => client.render({ sessionId: 'child-9' })
   await settle(render)
   slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
@@ -543,7 +582,7 @@ test('an addressed subagent never saves and reverts', async () => {
 
 test('switching language updates the caption, aria text and tooltip live', async () => {
   resetHarness()
-  const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } } })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
   const render = () => client.render({})
   await settle(render)
   assert.equal(slider().props['aria-label'], '思考强度')
@@ -554,13 +593,13 @@ test('switching language updates the caption, aria text and tooltip live', async
   assert.equal(slider().props['aria-valuetext'], 'High reasoning effort')
   assert.equal(client.registration.def.label(), 'Reasoning')
   assert.match(tooltipText(), /next model request/)
-  assert.match(valueText(), /High/)
-  assert.equal(slider(), slider(), 'control survived the language switch')
+  assert.equal(valueText(), 'High')
+  assert.notEqual(slider(), undefined, 'control survived the language switch')
 })
 
 test('without a session id the control renders nothing', async () => {
   resetHarness()
-  const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: undefined })
+  const client = startClient({ catalog: THREE_GROUPS, projection: undefined })
   await settle(() => client.render({ sessionId: undefined }))
   assert.equal(slider(), undefined)
   assert.equal(control(), undefined)
@@ -569,7 +608,7 @@ test('without a session id the control renders nothing', async () => {
 test('the projection moving after a save keeps the optimistic thumb until it arrives', async () => {
   resetHarness()
   let projection = { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } }
-  const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: () => projection })
+  const client = startClient({ catalog: THREE_GROUPS, projection: () => projection })
   const render = () => client.render({})
   await settle(render)
   slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
@@ -605,6 +644,32 @@ test('a default (not explicitly set) selection shows the adapter default and cle
   assert.equal(valueText(), 'Low', 'new model shows its own default')
   assert.equal(slider().props['aria-valuemax'], 1)
   assert.equal(control().props['data-dsh-rs-explicit'], 'false')
+})
+
+test('a save still in flight when the model changes is ignored when it settles', async () => {
+  resetHarness()
+  let settleSave
+  const groups = [
+    { id: 'trae', name: 'Trae', models: [{ id: 'm1', name: 'M1', reasoning: { efforts: EFFORTS, defaultEffort: 'high' } }] },
+    { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'm2', name: 'M2', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }], defaultEffort: 'low' } }] },
+  ]
+  let projection = { lastUsed: { provider: 'trae', model: 'm1', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'm1', reasoningEffort: 'high' } }
+  const client = startClient({ catalog: { ok: true, value: { groups } }, projection: () => projection, selectModel: request => new Promise(resolve => { settleSave = () => resolve({ ok: false, error: { code: 'session/writer-held', message: 'busy' } }) }) })
+  const render = () => client.render({})
+  await settle(render)
+  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.equal(control().props['data-dsh-rs-state'], 'saving')
+  projection = { lastUsed: { provider: 'deepseek', model: 'm2' }, next: { provider: 'deepseek', model: 'm2' } }
+  rerenderScheduled = true
+  await settle(render)
+  assert.equal(valueText(), 'Low')
+  assert.equal(control().props['data-dsh-rs-state'], 'ready')
+  // The old route's save now fails; it must not surface against the new model.
+  settleSave()
+  await settle(render)
+  assert.equal(alertText(), '')
+  assert.equal(valueText(), 'Low')
 })
 
 test('an unrecorded session follows the catalog default selection, including its saved effort', async () => {
@@ -646,7 +711,7 @@ test('a subagent session never falls back to the catalog default', async () => {
 
 test('the stylesheet is removed and store subscriptions released when the plugin unloads', async () => {
   resetHarness()
-  const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } } })
+  const client = startClient({ catalog: THREE_GROUPS, projection: HIGH })
   await settle(() => client.render({}))
   assert.equal(head.appended.length, 1)
   // The style cleanup is owned by ctx.effect; calling it removes the element.

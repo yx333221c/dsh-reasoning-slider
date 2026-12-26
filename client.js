@@ -538,8 +538,12 @@ function createSliderPlugin(React, require, core) {
       // string: identity of the object is not reliable across snapshots.
       const projectedKey = projected === null ? '' : routeKey + '\u0000' + (projected.reasoningEffort ?? '')
 
-      // A new route or session drops every transient value from the old one.
-      useEffect(() => { setPreview(null); setPending(null); setFailure(null); setToast(null) }, [routeKey, sessionId])
+      // A new route or session drops every transient value from the old one,
+      // and any save still in flight for the old route is no longer ours.
+      useEffect(() => {
+        generation.current += 1
+        setPreview(null); setPending(null); setFailure(null); setToast(null)
+      }, [routeKey, sessionId])
 
       // Once the Host projection has moved past the value recorded at submit,
       // the optimistic preview has done its job and the durable value shows.
