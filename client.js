@@ -301,7 +301,7 @@ function createSliderPlugin(React, require, core) {
   const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
   const {
     COPY, ladderOf, resolveValue, fractionOfIndex, indexFromFraction,
-    nextIndexForKey, selectionForStop, selectionFromProjection, reasoningFor,
+    nextIndexForKey, selectionForStop, selectionFromProjection, normalizeSelection, reasoningFor,
   } = core
 
   const ROOT = 'dsh-rs'
@@ -488,7 +488,15 @@ function createSliderPlugin(React, require, core) {
       const projectedRaw = typeof props.useProjection === 'function'
         ? props.useProjection('modelSelection', value => value ?? null)
         : undefined
-      const projected = useMemo(() => selectionFromProjection(projectedRaw), [projectedRaw])
+      const recorded = useMemo(() => selectionFromProjection(projectedRaw), [projectedRaw])
+      // Ordinary sessions with no recorded selection yet use the Host's
+      // default selection from the catalog; local subagent children do not.
+      const fallbackDefault = useMemo(() => {
+        if (recorded !== null || sessionId === undefined) return null
+        if (typeof ports.isSubagent === 'function' && ports.isSubagent(sessionId)) return null
+        return normalizeSelection(catalogState.value?.default)
+      }, [recorded, catalogState.value, sessionId])
+      const projected = recorded ?? fallbackDefault
       // A live preview while dragging; kept after a successful save until the
       // durable projection catches up, so the thumb never flicks back.
       const [preview, setPreview] = useState(null) // { index, key }
@@ -514,7 +522,11 @@ function createSliderPlugin(React, require, core) {
       const groups = catalogState.value?.groups
       const rawReasoning = useMemo(() => reasoningFor(groups, projected), [groups, projected?.provider, projected?.model])
       const ladder = useMemo(() => ladderOf(rawReasoning), [rawReasoning])
-      const settled = useMemo(() => resolveValue(ladder, projected?.reasoningEffort), [ladder, projected?.reasoningEffort])
+      // The catalog default is the deployment's model choice, not a level the
+      // user pinned for this session; only a recorded selection counts as
+      // explicit.
+      const explicitEffort = recorded === null ? undefined : recorded.reasoningEffort
+      const settled = useMemo(() => resolveValue(ladder, explicitEffort), [ladder, explicitEffort])
 
       const routeKey = projected === null ? '' : projected.provider + '\u0000' + projected.model
       // The complete selection the Host projection currently reports, as a
@@ -769,6 +781,10 @@ function createSliderPlugin(React, require, core) {
             }
             if (typeof remote?.session?.selectModel !== 'function') return Promise.resolve(undefined)
             return remote.session.selectModel({ sessionId, ...selection })
+          },
+          isSubagent(sessionId) {
+            const sessions = ctx.get('sessions')
+            return typeof sessions?.subagentAddress === 'function' && sessions.subagentAddress(sessionId) !== undefined
           },
           subscribeCatalog(listener) {
             const remote = ctx.get('remote')
