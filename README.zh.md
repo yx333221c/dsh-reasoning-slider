@@ -11,7 +11,7 @@ English: [README.md](README.md)
 
 ## 安装
 
-**前置条件：** DSH `0.3.0-rc.2` 或更高的 `0.3.x`（`engines.dsh` 为 `^0.3.0-rc.2`）。插件是纯 ESM，没有构建步骤和运行时依赖；仓库里的 `client.js` 已可直接加载。
+**前置条件：** DSH `0.3.0-rc.2` 或更高的 `0.3.x`（`engines.dsh` 为 `^0.3.0-rc.2`）。插件是纯 ESM：安装时无需构建，也没有运行时依赖；仓库里的 `client.js` 已可直接加载（只有维护者修改源码后才需要运行构建脚本，见 `docs/DETAIL.md`）。
 
 ### 有 DSH CLI 时
 

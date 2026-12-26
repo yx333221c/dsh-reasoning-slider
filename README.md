@@ -17,7 +17,7 @@ selection.
   fresh session shows the deployment's saved default effort until you change
   it.
 - **Codex-style feel.** Drag with live preview, release to commit one change;
-  arrow keys step, Home/End jump; a hover tooltip says what the slider does;
+  arrow keys step, Home/End jump; a hover/focus tooltip says what the slider does;
   failures revert the thumb, show the Host's reason with Retry, and refresh
   the model's offered stops.
 - **Theme-aware.** Uses `--dsw-alias-*` tokens and the host's focus ring, so it
@@ -28,7 +28,7 @@ selection.
 ## Install
 
 **Prerequisites:** DSH `0.3.0-rc.2` or a later `0.3.x` (`engines.dsh` is
-`^0.3.0-rc.2`). The plugin is plain ESM with no build step and no runtime
+`^0.3.0-rc.2`). The plugin is plain ESM: there is no build step at install time and no runtime
 dependencies; the committed `client.js` is ready to serve.
 
 ### With the DSH CLI

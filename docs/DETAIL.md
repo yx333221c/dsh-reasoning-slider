@@ -133,13 +133,14 @@ stylesheet and its store subscriptions.
 
 ## Verification
 
-- `node --test` from the package directory: 54 tests covering `core.js`, the
+- `node --test` from the package directory: 57 tests covering `core.js`, the
   generated `client.js` driven through a stateful hooks runtime (drag preview,
   single save on release, release-without-change, pointer cancel, keyboard,
-  rejection + retry + catalog refresh, sync throw, unsupported/single-level/
-  locked states, subagent routing, language switch, projection update, stale
-  save after a model switch, catalog-default fallback, unmount), and build
-  freshness / manifest checks.
+  rejection + retry + catalog refresh, sync throw, stale notice cleared by a
+  later success, Retry re-sending the failed level, pending caption layout,
+  unsupported/single-level/locked states, subagent routing, language switch,
+  projection update, stale save after a model switch, catalog-default
+  fallback, unmount), and build freshness / manifest checks.
 - Real-host verification is recorded below.
 
 ### Real host
@@ -191,3 +192,21 @@ Observed during the live run and fixed in the plugin before release:
 Not verified in a live host: a real provider account (the fixture adapter
 stands in for one), mobile touch dragging (pointer events are the same code
 path as mouse drags), and the desktop Electron window itself.
+
+### What the independent UX review changed
+
+A separate review of the first build (screenshots plus live checks on the
+scratch host) found real defects. Fixed and re-verified in the scratch host:
+
+| Finding | Fix |
+|---|---|
+| The failure notice was anchored to the chip's right edge and ran off the left of a 390 px phone screen, cutting off the opening sentence | The notice is now measured and placed in fixed viewport coordinates, clamped to `12 px` from both sides and limited to the viewport width; below the control when there is no room above. At 390 px it measured `x=12 … right=372` inside the 390 px viewport, no horizontal overflow |
+| A successful save after an earlier failure left the stale red notice up (with the tooltip still suppressed) | Every new save clears the previous notice, and a successful result clears both notice and tooltip suppression |
+| The `Applying…` caption was wider than the stop names, so the right-anchored chip, track and thumb jumped while saving; the absolutely placed spinner overlapped the last glyph | The value column reserves one width for every stop name and the pending text; the spinner is an in-flow element before the pending text. Measured: the chip and track stayed at the same x through saving, and the spinner sat fully left of the caption |
+| Raw mixed-language Host diagnostics (`provider "…" does not support reasoning effort "…"`, `client api: … Failed to fetch`) leaked into the notice | Short localized messages for the known cases (session held elsewhere, level no longer offered, transport failure, generic); the raw detail goes to the browser console only |
+| Retry re-used whatever the thumb showed at click time as its baseline | The failed attempt's starting stop is remembered with the failure and Retry asks for the level that failed; a later success clears the notice |
+| The tooltip only stated timing, and the single-level tooltip was two sentences | The hint now says what the control does (`Drag to adjust how hard the model thinks…` / `拖动调整模型的思考强度…`); the single-level state has one sentence and its own live-region text |
+| Clicking or dragging the track did not focus it, so arrow keys needed a Tab first | Pointer-down focuses the track without scrolling; verified `document.activeElement` is the slider after a real mouse press |
+| Track height 20 px was a small touch target | The track is 28 px high; the visual rail is unchanged |
+| Drag preview shifted the chip when the stop name changed width (`Light` → `Extra high`) | The reserved value column absorbs the difference; measured `controlX`, `trackX` and `valueW` constant across previews |
+| README said "no build step" next to a maintainer build script | README now says no build step at install time and points to this document for the maintainer rebuild |
