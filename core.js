@@ -1,0 +1,267 @@
+/**
+ * Pure logic for the reasoning slider. Importable by Node tests and by both
+ * halves of the plugin; contains no DOM and no Cordis calls.
+ *
+ * The vocabulary is the adapter's, not ours: DSH already exposes each model's
+ * offered reasoning efforts (`model.reasoning.efforts`, ordered by the
+ * adapter from least to most thinking) together with its default. This module
+ * only decides how to lay those offered levels onto a slider, which level a
+ * pointer position means, and what to do when the selected model has no
+ * reasoning metadata at all.
+ */
+
+/**
+ * Order in which reasoning-effort ids are known to escalate, from least to
+ * most thinking. Used only when the adapter's own order disagrees with the
+ * known ladder (a few adapters list levels in a different order), or to give
+ * a stable reading for ids the ladder does not know.
+ */
+export const EFFORT_ORDER = Object.freeze([
+  'off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra_high', 'max',
+])
+
+/** Position of an id on the known ladder, or -1 when it is not on it. */
+function knownRank(id) {
+  return EFFORT_ORDER.indexOf(String(id))
+}
+
+/**
+ * Sort a model's offered efforts from least to most thinking.
+ *
+ * The adapter's own order is preserved whenever it is already monotonic on the
+ * known ladder (the common case, including adapters that invent their own
+ * ids). Only a strictly inverted known pair is corrected; unknown ids keep
+ * their adapter position, so an adapter is never reordered on a guess.
+ * @param {readonly { id: string, name?: string, description?: string }[]} efforts
+ * @returns {Array<{ id: string, name: string, description?: string }>} detached sorted copy
+ */
+export function sortEfforts(efforts) {
+  if (!Array.isArray(efforts)) return []
+  const list = efforts
+    .filter(e => e !== null && typeof e === 'object' && typeof e.id === 'string' && e.id !== '')
+    .map((e, index) => ({
+      effort: { id: e.id, name: typeof e.name === 'string' && e.name !== '' ? e.name : e.id, ...(typeof e.description === 'string' ? { description: e.description } : {}) },
+      index,
+    }))
+  // Adapter order wins unless the adapter lists a known higher level before a
+  // known lower one. Check adjacent known pairs only: a single inversion is
+  // what the adapters that list descending are; a total unknown-id list stays.
+  let inverted = false
+  let previousKnown = -1
+  for (const entry of list) {
+    const rank = knownRank(entry.effort.id)
+    if (rank < 0) continue
+    if (previousKnown > rank) { inverted = true; break }
+    previousKnown = rank
+  }
+  if (!inverted) return list.map(e => e.effort)
+  return list
+    .map(entry => ({ ...entry, rank: knownRank(entry.effort.id) }))
+    .sort((a, b) => {
+      if (a.rank >= 0 && b.rank >= 0) return a.rank - b.rank || a.index - b.index
+      return a.index - b.index
+    })
+    .map(e => e.effort)
+}
+
+/**
+ * Project a raw `model.reasoning` value onto slider stops.
+ * @param {unknown} reasoning - `{ efforts, defaultEffort }` from the catalog, if any
+ * @returns {{ stops: Array<{ id: string, name: string, description?: string }>, defaultEffort: string | undefined, defaultValue: number | undefined, adjustable: boolean }}
+ */
+export function ladderOf(reasoning) {
+  const raw = reasoning !== null && typeof reasoning === 'object' ? reasoning : {}
+  const stops = sortEfforts(raw.efforts)
+  const ids = new Set(stops.map(s => s.id))
+  const defaultEffort = typeof raw.defaultEffort === 'string' && ids.has(raw.defaultEffort) ? raw.defaultEffort : undefined
+  const defaultValue = defaultEffort === undefined ? undefined : stops.findIndex(s => s.id === defaultEffort)
+  return { stops, defaultEffort, defaultValue, adjustable: stops.length > 0 }
+}
+
+/**
+ * Resolve the value the slider should show for a session's current selection.
+ * An explicit recorded effort wins; otherwise the adapter's default; otherwise
+ * the highest offered level, so a model that always thinks is not shown at the
+ * bottom of the track by accident.
+ * @param {{ stops: Array<{ id: string, name: string }>, defaultEffort: string | undefined, defaultValue: number | undefined }} ladder
+ * @param {string | undefined | null} explicitEffort
+ * @returns {{ value: number, explicit: boolean, effectiveEffort: string | undefined, label: string }}
+ */
+export function resolveValue(ladder, explicitEffort) {
+  const { stops } = ladder
+  if (stops.length === 0) return { value: 0, explicit: false, effectiveEffort: undefined, label: '' }
+  const explicitIndex = typeof explicitEffort === 'string' ? stops.findIndex(s => s.id === explicitEffort) : -1
+  if (explicitIndex >= 0) {
+    return { value: explicitIndex, explicit: true, effectiveEffort: stops[explicitIndex].id, label: stops[explicitIndex].name }
+  }
+  if (ladder.defaultValue !== undefined) {
+    return { value: ladder.defaultValue, explicit: false, effectiveEffort: stops[ladder.defaultValue].id, label: stops[ladder.defaultValue].name }
+  }
+  const last = stops.length - 1
+  return { value: last, explicit: false, effectiveEffort: stops[last].id, label: stops[last].name }
+}
+
+/** Clamp a number into [min, max]. */
+export function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+/**
+ * Map a pointer fraction on the track to the nearest stop index.
+ * @param {number} fraction - 0..1 position along the usable track
+ * @param {number} count - number of stops (>= 1)
+ * @returns {number} stop index in [0, count-1]
+ */
+export function indexFromFraction(fraction, count) {
+  if (!Number.isFinite(count) || count <= 1) return 0
+  const f = Number.isFinite(fraction) ? clamp(fraction, 0, 1) : 0
+  return Math.round(f * (count - 1))
+}
+
+/**
+ * Fraction along the track for a stop index.
+ * @param {number} index
+ * @param {number} count
+ * @returns {number} 0..1
+ */
+export function fractionOfIndex(index, count) {
+  if (!Number.isFinite(count) || count <= 1) return 0
+  return clamp(index, 0, count - 1) / (count - 1)
+}
+
+/**
+ * The keyboard step from one stop index: arrow keys move one stop and clamp
+ * at the ends (the slider never wraps); Home/End jump to the ends. Page keys
+ * jump by a third of the track.
+ * @param {number} index - current stop index
+ * @param {string} key - KeyboardEvent.key
+ * @param {number} count - number of stops
+ * @returns {number | undefined} the next index, or undefined when the key is not a slider key
+ */
+export function nextIndexForKey(index, key, count) {
+  if (!Number.isFinite(count) || count <= 0) return undefined
+  const last = count - 1
+  const current = clamp(Number.isFinite(index) ? index : 0, 0, last)
+  const page = Math.max(1, Math.round(last / 3))
+  switch (key) {
+    case 'ArrowRight': case 'ArrowUp': case 'Right': case 'Up':
+      return Math.min(last, current + 1)
+    case 'ArrowLeft': case 'ArrowDown': case 'Left': case 'Down':
+      return Math.max(0, current - 1)
+    case 'PageUp': return Math.min(last, current + page)
+    case 'PageDown': return Math.max(0, current - page)
+    case 'Home': return 0
+    case 'End': return last
+    default: return undefined
+  }
+}
+
+/**
+ * Validate a selection request against the ladder before it leaves the
+ * browser: only an offered effort id, for the same route, is accepted. This
+ * keeps the Host's strict validation as the final authority while sparing a
+ * round trip for a stale stop.
+ * @param {{ provider: string, model: string, reasoningEffort?: string }} selection
+ * @param {{ id: string }[]} stops
+ * @returns {{ ok: true, value: { provider: string, model: string, reasoningEffort: string } } | { ok: false, reason: string }}
+ */
+export function selectionForStop(selection, index, stops) {
+  if (selection === null || typeof selection !== 'object') return { ok: false, reason: 'no-selection' }
+  if (typeof selection.provider !== 'string' || selection.provider === '' || typeof selection.model !== 'string' || selection.model === '') {
+    return { ok: false, reason: 'no-selection' }
+  }
+  if (!Array.isArray(stops) || !Number.isInteger(index) || index < 0 || index >= stops.length) {
+    return { ok: false, reason: 'not-offered' }
+  }
+  const effort = stops[index]
+  if (effort === null || typeof effort !== 'object' || typeof effort.id !== 'string' || effort.id === '') {
+    return { ok: false, reason: 'not-offered' }
+  }
+  return { ok: true, value: { provider: selection.provider, model: selection.model, reasoningEffort: effort.id } }
+}
+
+/**
+ * Pull a plain selection out of whatever the Host's `modelSelection`
+ * projection looks like: `{ lastUsed, next }` in the wire view. The slider
+ * edits the selection in use (`next ?? lastUsed`).
+ * @param {unknown} projected
+ * @returns {{ provider: string, model: string, reasoningEffort?: string } | null}
+ */
+export function selectionFromProjection(projected) {
+  if (projected === null || typeof projected !== 'object') return null
+  const candidate = projected.next ?? projected.lastUsed ?? projected.current ?? null
+  return normalizeSelection(candidate)
+}
+
+/**
+ * Keep only the fields a selection needs, or return null for an unusable value.
+ * @param {unknown} value
+ */
+export function normalizeSelection(value) {
+  if (value === null || typeof value !== 'object') return null
+  if (typeof value.provider !== 'string' || value.provider === '' || typeof value.model !== 'string' || value.model === '') return null
+  return {
+    provider: value.provider,
+    model: value.model,
+    ...(typeof value.reasoningEffort === 'string' && value.reasoningEffort !== '' ? { reasoningEffort: value.reasoningEffort } : {}),
+  }
+}
+
+/**
+ * Find the reasoning metadata for a provider/model pair in a `models/catalog`
+ * response or its groups array.
+ * @param {readonly { id: string, models: readonly { id: string, reasoning?: unknown }[] }[] | undefined} groups
+ * @param {{ provider: string, model: string } | null} selection
+ * @returns {unknown} the raw reasoning object, or undefined
+ */
+export function reasoningFor(groups, selection) {
+  if (!Array.isArray(groups) || selection === null || selection === undefined) return undefined
+  for (const group of groups) {
+    if (group === null || typeof group !== 'object' || group.id !== selection.provider) continue
+    for (const model of Array.isArray(group.models) ? group.models : []) {
+      if (model !== null && typeof model === 'object' && model.id === selection.model) return model.reasoning
+    }
+  }
+  return undefined
+}
+
+/**
+ * Bilingual slider labels. The same table serves the client and is checked by
+ * the unit tests for key parity with the package's locale files.
+ */
+export const COPY = Object.freeze({
+  en: {
+    label: 'Reasoning',
+    triggerAria: (effort) => `Reasoning effort: ${effort}. Use the slider to change it.`,
+    sliderAria: 'Reasoning effort',
+    valuetext: (effort) => `${effort} reasoning effort`,
+    unsupported: 'This model does not expose adjustable reasoning levels.',
+    singleLevel: 'Only one reasoning level is offered.',
+    unavailable: 'The model catalog is not loaded yet.',
+    failed: 'Could not change reasoning effort',
+    sessionInUse: 'This session is already in use by another running DSH instance. Quit the other instance and try again.',
+    pending: 'Applying…',
+    defaultHint: 'model default',
+    explicitHint: 'set for this session',
+    hint: 'Changes apply to the next model request. A running step keeps the effort it started with.',
+    retry: 'Retry',
+    dismiss: 'Dismiss',
+  },
+  zh: {
+    label: '思考',
+    triggerAria: (effort) => `思考强度：${effort}。拖动滑块即可调整。`,
+    sliderAria: '思考强度',
+    valuetext: (effort) => `${effort} 思考强度`,
+    unsupported: '当前模型没有提供可调的思考档位。',
+    singleLevel: '当前模型只提供一个思考档位。',
+    unavailable: '模型目录尚未加载。',
+    failed: '无法修改思考强度',
+    sessionInUse: '当前会话正被另一个 DSH 实例占用。请退出另一个实例后重试。',
+    pending: '正在应用…',
+    defaultHint: '模型默认',
+    explicitHint: '已为本会话指定',
+    hint: '修改将在下一次模型请求时生效；正在进行的步骤仍使用开始时的强度。',
+    retry: '重试',
+    dismiss: '关闭提示',
+  },
+})

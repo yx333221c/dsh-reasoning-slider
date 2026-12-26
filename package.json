@@ -1,0 +1,43 @@
+{
+  "name": "@yx333221c/dsh-reasoning-slider",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Codex-style reasoning effort slider for the DSH composer, driven by the selected model's advertised thinking levels.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./core": "./core.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check index.js && node --check client.js && node --check core.js"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
