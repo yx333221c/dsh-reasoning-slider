@@ -245,9 +245,13 @@ export function createSliderPlugin(React, require, core) {
       const ladder = useMemo(() => ladderOf(rawReasoning), [rawReasoning])
       // The catalog default is the deployment's model choice, not a level the
       // user pinned for this session; only a recorded selection counts as
-      // explicit.
-      const explicitEffort = recorded === null ? undefined : recorded.reasoningEffort
-      const settled = useMemo(() => resolveValue(ladder, explicitEffort), [ladder, explicitEffort])
+      // explicit. The default may still carry an effort the deployment saved,
+      // and that effort is the one in effect until the session records one.
+      const inEffectEffort = recorded === null ? fallbackDefault?.reasoningEffort : recorded.reasoningEffort
+      const settled = useMemo(() => {
+        const resolved = resolveValue(ladder, inEffectEffort)
+        return recorded === null || recorded.reasoningEffort === undefined ? { ...resolved, explicit: false } : resolved
+      }, [ladder, inEffectEffort, recorded])
 
       const routeKey = projected === null ? '' : projected.provider + '\u0000' + projected.model
       // The complete selection the Host projection currently reports, as a

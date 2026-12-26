@@ -606,6 +606,43 @@ test('a default (not explicitly set) selection shows the adapter default and cle
   assert.equal(control().props['data-dsh-rs-explicit'], 'false')
 })
 
+test('an unrecorded session follows the catalog default selection, including its saved effort', async () => {
+  resetHarness()
+  const catalog = {
+    ok: true,
+    value: {
+      default: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' },
+      groups: GROUPS,
+    },
+  }
+  const client = startClient({ catalog, projection: null })
+  const render = () => client.render({})
+  await settle(render)
+  assert.equal(valueText(), 'Light', 'the deployment default effort is shown')
+  assert.equal(slider().props['aria-valuenow'], 0)
+  assert.equal(control().props['data-dsh-rs-explicit'], 'false', 'a catalog default is not a per-session choice')
+  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.equal(client.calls.select.length, 1)
+  assert.deepEqual(client.calls.select[0], { sessionId: 's-1', provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' })
+})
+
+test('a subagent session never falls back to the catalog default', async () => {
+  resetHarness()
+  const catalog = {
+    ok: true,
+    value: {
+      default: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low' },
+      groups: GROUPS,
+    },
+  }
+  const client = startClient({ catalog, projection: null, subagentAddress: { mode: 'continuable', parentSessionId: 'p' } })
+  const render = () => client.render({ sessionId: 'child-1' })
+  await settle(render)
+  assert.equal(slider(), undefined)
+  assert.equal(control().props['data-dsh-rs-state'], 'unsupported')
+})
+
 test('the stylesheet is removed and store subscriptions released when the plugin unloads', async () => {
   resetHarness()
   const client = startClient({ catalog: { ok: true, value: { groups: GROUPS } }, projection: { lastUsed: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' }, next: { provider: 'trae', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'high' } } })
