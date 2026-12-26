@@ -632,7 +632,7 @@ function createSliderPlugin(React, require, core) {
         setPreview({ index, key: routeKey, saved: false })
       }
 
-      return h('div', { className: ROOT + '-root', 'data-dsh-reasoning-slider': '' },
+      return h('div', { className: ROOT + '-root', 'data-dsh-reasoning-slider': '', 'data-dsh-rs-alert': toast !== null ? 'true' : undefined },
         h('div', {
           className: ROOT + '-control',
           'data-dsh-rs-state': saving ? 'saving' : unsupported ? 'unsupported' : 'ready',
@@ -731,6 +731,9 @@ function createSliderPlugin(React, require, core) {
   opacity: 0; pointer-events: none; transition: opacity 100ms ease; z-index: 1100;
 }
 .${ROOT}-control:hover .${ROOT}-tooltip, .${ROOT}-control:focus-within .${ROOT}-tooltip { opacity: 1; }
+/* A failure notice occupies the same space above the control: never stack the
+   explanatory tooltip underneath it. */
+.${ROOT}-root[data-dsh-rs-alert="true"] .${ROOT}-tooltip { opacity: 0; }
 .${ROOT}-control[data-dsh-rs-state="unsupported"] .${ROOT}-tooltip { text-align: center; }
 .${ROOT}-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .${ROOT}-spinner {

@@ -436,6 +436,7 @@ test('a rejected save reverts the thumb and shows the failure with Retry', async
   assert.equal(slider().props['aria-valuenow'], 1)
   assert.match(alertText(), /无法修改思考强度/)
   assert.match(alertText(), /另一个 DSH 实例/)
+  assert.equal(hosts().find(node => node.props?.['data-dsh-reasoning-slider'] !== undefined)?.props['data-dsh-rs-alert'], 'true', 'the tooltip is suppressed while the notice is up')
   const retry = hosts().find(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-rs-retry'))
   assert.notEqual(retry, undefined, 'retry button is offered')
   retry.props.onClick()
