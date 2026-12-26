@@ -477,6 +477,31 @@ test('a rejected save reverts the thumb and shows the failure with Retry', async
   assert.equal(alertText(), '')
 })
 
+test('a rejected save reloads the model catalog so stale stops catch up', async () => {
+  resetHarness()
+  let catalogCalls = 0
+  let fresh = false
+  const reduced = [{ id: 'trae', name: 'Trae', models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', reasoning: { efforts: [EFFORTS[0], EFFORTS[1]], defaultEffort: 'high' } }] }]
+  const client = startClient({
+    catalog: () => { catalogCalls += 1; return { ok: true, value: { groups: fresh ? reduced : GROUPS } } },
+    projection: HIGH,
+    selectModel: () => ({ ok: false, error: { code: 'session/model-unavailable', message: 'does not support reasoning effort "xhigh"' } }),
+  })
+  const render = () => client.render({})
+  await settle(render)
+  assert.equal(catalogCalls, 1)
+  assert.equal(slider().props['aria-valuemax'], 2)
+  // The provider has already withdrawn xhigh; the browser's catalog is stale.
+  fresh = true
+  slider().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} })
+  await settle(render)
+  assert.match(alertText(), /does not support reasoning effort/)
+  assert.ok(catalogCalls >= 2, 'catalog was reloaded after the rejection')
+  assert.equal(slider().props['aria-valuemax'], 1, 'the stale third stop is gone')
+  assert.equal(valueText(), 'High')
+  assert.equal(client.calls.select.length, 1)
+})
+
 test('the dismiss button clears the failure notice', async () => {
   resetHarness()
   const client = startClient({ catalog: THREE_GROUPS, projection: HIGH, selectModel: () => ({ ok: false, error: { code: 'x/y', message: 'nope' } }) })

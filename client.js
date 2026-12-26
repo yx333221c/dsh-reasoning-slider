@@ -611,11 +611,16 @@ function createSliderPlugin(React, require, core) {
           setPreview(null)
           const now = copyRef.current
           report(now.failed + (code === 'session/writer-held' ? ': ' + now.sessionInUse : detail !== undefined ? ': ' + detail : ''), index)
+          // The Host refused the effort this browser believed the model
+          // offers: the catalog in hand is stale. Reload it so the stops
+          // catch up with the provider instead of failing again on retry.
+          void catalog.load(true)
         }).catch((error) => {
           if (!mounted.current || mine !== generation.current) return
           setPending(null)
           setPreview(null)
           report(copyRef.current.failed + ': ' + (error instanceof Error ? error.message : String(error)), index)
+          void catalog.load(true)
         })
       }, [projected, ladder, settled, sessionId, report, projectedKey, routeKey])
 
