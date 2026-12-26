@@ -190,8 +190,27 @@ Observed during the live run and fixed in the plugin before release:
   control; the tooltip is suppressed while a notice is shown.
 
 Not verified in a live host: a real provider account (the fixture adapter
-stands in for one), mobile touch dragging (pointer events are the same code
-path as mouse drags), and the desktop Electron window itself.
+stands in for one) and mobile touch dragging (pointer events are the same code
+path as mouse drags).
+
+### Installed desktop confirmation
+
+The published package was installed into a running DSH Desktop profile through
+the plugin manager (`install_bundle`, resolved from npm as version `0.1.0`).
+The live desktop window then exposed, through the Windows accessibility tree,
+the registered control inside the composer of a real session with a real
+provider model:
+
+- `Slider "思考强度" = "Extra High 思考强度"`, followed by the hint
+  `拖动调整模型的思考强度。修改将在下一次模型请求时生效；正在进行的步骤仍使用开始时的强度。`
+- Immediately beside it the host's own model seat read
+  `选择模型，当前 DeepSeek-V4.1-Flash-1214 · x0.12→x0.06，推理等级 Extra High`,
+  so the slider's value and the shipped picker agreed in the running app.
+
+That session was mid-turn, so no value was changed there; the desktop
+confirmation covers mounting, the model's advertised ladder, the localized
+label and hint, and agreement with the built-in seat. Changing values was
+exercised on the scratch host described above, not on the user's account.
 
 ### What the independent UX review changed
 
