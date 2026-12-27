@@ -30,11 +30,14 @@ function inlineModule(source) {
 }
 
 /**
- * Browser half. v0.2 lives inside the shipped model picker:
- *  - `conversation.input.model.options` id `reasoning-deck` (priority -1, so it
- *    renders before the shipped `agent-team` summary, which our stylesheet
- *    hides in the root pane): the level header, the slider, and the inline
- *    agent-teamwork switch.
+ * Browser half. v0.3 keeps the v0.2 deck inside the shipped model picker and
+ * adds:
+ *  - `settings.section` id `reasoning-slider`: strength gradient colours and
+ *    the particle-effect switch, persisted by the Host half (index.js) under
+ *    `reasoning-slider.json` in DSH_HOME through `/reasoning-slider/api/prefs`.
+ *  - `conversation.input.model.options` id `reasoning-deck` (priority -1):
+ *    the level header, the slim pill slider with in-pill level dots and the
+ *    particle field, and the inline agent-teamwork switch.
  *  - `shell.overlay` id `reasoning-slider.team-confirm`: the confirmation
  *    dialog shown when teamwork is switched off mid-conversation.
  * The shipped `conversation.input.model` trigger and model list stay untouched.
@@ -42,7 +45,7 @@ function inlineModule(source) {
 const AFTER = [
   '      return { createSliderPlugin }',
   '    })()',
-  '    const { makeDeck, makeTeamOverlay, makeTeamConfirmStore, STYLE } = view.createSliderPlugin(React, require, core)',
+  '    const { makeDeck, makeTeamOverlay, makeTeamConfirmStore, makeSettings, makePrefsSource, STYLE } = view.createSliderPlugin(React, require, core)',
   '    return {',
   "      inject: ['slots', 'locale', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.agentTeams'],",
   '      apply(ctx) {',
@@ -88,22 +91,43 @@ const AFTER = [
   '            }',
   '            return () => { for (const off of offs) { try { off() } catch {} } }',
   '          },',
+  '          async readPrefs() {',
+  "            const response = await fetch(PREFS_ROUTE, { credentials: 'same-origin', headers: { accept: 'application/json' } })",
+  "            const body = await response.json().catch(() => null)",
+  "            if (!response.ok || body === null || body.ok !== true) throw new Error(body?.error?.message ?? `HTTP ${response.status}`)",
+  '            return body.prefs',
+  '          },',
+  '          async writePrefs(prefs) {',
+  "            const response = await fetch(PREFS_ROUTE, { method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ prefs }) })",
+  '            const body = await response.json().catch(() => null)',
+  "            if (body !== null && typeof body === 'object') return body",
+  "            return { ok: false, error: { code: 'bad-response', message: `HTTP ${response.status}` } }",
+  '          },',
   '        }',
+  '        const prefs = makePrefsSource(ports.readPrefs, ports.writePrefs)',
   '        const teamStore = makeTeamConfirmStore()',
-  '        const Deck = makeDeck(ctx, ports, teamStore)',
+  '        const Deck = makeDeck(ctx, ports, teamStore, prefs)',
   '        const TeamConfirm = makeTeamOverlay(ctx, ports, teamStore)',
+  '        const Settings = makeSettings(ctx, ports, prefs)',
+  '        const copy = () => (String(ctx.locale?.getLocale?.()?.active ?? \'\').toLowerCase().startsWith(\'zh\') ? core.COPY.zh : core.COPY.en)',
   '        ctx.slots.inject(\'conversation.input.model.options\', () => ctx.slots.register({',
   "          name: 'conversation.input.model.options',",
   "          id: 'reasoning-deck',",
   '          priority: -1,',
   '          order: 0,',
-  "          label: () => (String(ctx.locale?.getLocale?.()?.active ?? '').toLowerCase().startsWith('zh') ? core.COPY.zh : core.COPY.en).levelLabel,",
+  "          label: () => copy().levelLabel,",
   '        }, Deck))',
   '        ctx.slots.inject(\'shell.overlay\', () => ctx.slots.register({',
   "          name: 'shell.overlay',",
   "          id: 'reasoning-slider.team-confirm',",
   '          order: 900,',
   '        }, TeamConfirm))',
+  '        ctx.slots.inject(\'settings.section\', () => ctx.slots.register({',
+  "          name: 'settings.section',",
+  "          id: 'reasoning-slider',",
+  '          order: 56,',
+  "          label: () => copy().settingsTitle,",
+  '        }, Settings))',
   '        ctx.effect(() => {',
   "          const style = document.createElement('style')",
   "          style.dataset.dshReasoningSlider = ''",
@@ -133,6 +157,7 @@ export function buildClientSource() {
     `  id: '${PACKAGE}',`,
     '  factory(require) {',
     "    const React = require('react')",
+    "    const PREFS_ROUTE = '/reasoning-slider/api/prefs'",
     '    const core = (() => {',
   ].join('\n')
   const between = [

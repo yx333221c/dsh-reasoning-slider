@@ -103,6 +103,7 @@ export function resolveValue(ladder, explicitEffort) {
 
 /** Clamp a number into [min, max]. */
 export function clamp(value, min, max) {
+  if (!Number.isFinite(value)) return min
   return Math.min(max, Math.max(min, value))
 }
 
@@ -226,6 +227,90 @@ export function reasoningFor(groups, selection) {
 }
 
 /**
+ * Appearance defaults for the deck. The colours are the two ends of the
+ * strength gradient: blue at the lowest level, violet at the highest.
+ * `particles` turns the particle field inside the crossed part of the bar on
+ * or off.
+ */
+export const DEFAULT_PREFS = Object.freeze({
+  lowColor: '#3b82f6',
+  highColor: '#8b5cf6',
+  particles: true,
+})
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
+
+/** Whether a value is a `#rrggbb` colour literal. */
+export function isHexColor(value) {
+  return typeof value === 'string' && HEX_COLOR.test(value)
+}
+
+function parseHex(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]
+}
+
+function byteToHex(byte) {
+  return clamp(Math.round(byte), 0, 255).toString(16).padStart(2, '0')
+}
+
+/**
+ * Linear sRGB blend between two `#rrggbb` colours. `t` is clamped to 0..1.
+ * Invalid colours fall back to the default endpoints, so a damaged settings
+ * file can never break the fill.
+ */
+export function mixColor(from, to, t) {
+  const a = isHexColor(from) ? from.toLowerCase() : DEFAULT_PREFS.lowColor
+  const b = isHexColor(to) ? to.toLowerCase() : DEFAULT_PREFS.highColor
+  const k = clamp(Number.isFinite(t) ? t : 0, 0, 1)
+  const left = parseHex(a)
+  const right = parseHex(b)
+  return '#' + [0, 1, 2].map(i => byteToHex(left[i] + (right[i] - left[i]) * k)).join('')
+}
+
+/**
+ * Tolerant reader for the persisted appearance settings. Unknown fields are
+ * dropped; a missing or invalid field takes its default.
+ */
+export function normalizePrefs(raw) {
+  const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  return {
+    lowColor: isHexColor(source.lowColor) ? source.lowColor.toLowerCase() : DEFAULT_PREFS.lowColor,
+    highColor: isHexColor(source.highColor) ? source.highColor.toLowerCase() : DEFAULT_PREFS.highColor,
+    particles: typeof source.particles === 'boolean' ? source.particles : DEFAULT_PREFS.particles,
+  }
+}
+
+/**
+ * Strictly merge a settings patch into the current preferences. Returns null
+ * when the patch carries an invalid colour or a non-boolean particle flag, so
+ * the Host can refuse it instead of silently discarding user input.
+ */
+export function mergePrefs(current, patch) {
+  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return null
+  const next = normalizePrefs(current)
+  for (const key of ['lowColor', 'highColor']) {
+    if (!(key in patch)) continue
+    if (!isHexColor(patch[key])) return null
+    next[key] = patch[key].toLowerCase()
+  }
+  if ('particles' in patch) {
+    if (typeof patch.particles !== 'boolean') return null
+    next.particles = patch.particles
+  }
+  return next
+}
+
+/**
+ * The colour shown at a given strength: 0 is the low-strength colour, 1 the
+ * high-strength colour, anything between is a blend. A fraction is used
+ * rather than a stop index so the colour follows a free drag continuously.
+ */
+export function strengthColor(prefs, fraction) {
+  const p = normalizePrefs(prefs)
+  return mixColor(p.lowColor, p.highColor, fraction)
+}
+
+/**
  * Bilingual slider labels. The same table serves the client and is checked by
  * the unit tests for key parity with the package's locale files.
  */
@@ -254,6 +339,25 @@ export const COPY = Object.freeze({
     teamDisableWarning: 'Disabling it may affect cache reuse, increase subsequent token usage and costs, and affect collaboration on the current task.',
     teamDisableCancel: 'Cancel',
     teamDisableConfirm: 'Disable',
+    teamHint: 'Better on complex tasks, but uses more tokens.',
+    settingsTitle: 'Reasoning slider',
+    settingsLead: 'Customize the reasoning slider inside the model picker. Changes apply immediately and are kept for this DSH home.',
+    colorTitle: 'Strength colours',
+    colorHint: 'The slider colour follows the reasoning level: it blends from the low-strength colour toward the high-strength colour as the level rises.',
+    lowColor: 'Low strength',
+    highColor: 'High strength',
+    colorInvalid: 'Use a 6-digit hex colour such as #3b82f6.',
+    previewLabel: 'Preview',
+    particlesTitle: 'Particle effect',
+    particlesLabel: 'Show particles',
+    particlesHintOn: 'On: particles fill the part of the bar the slider has crossed, covering the level dots there. The rest keeps its grey dots.',
+    particlesHintOff: 'Off: only the strength colours and the level dots are shown.',
+    reset: 'Restore defaults',
+    saving: 'Saving…',
+    saved: 'Saved',
+    loadingSettings: 'Loading settings…',
+    saveFailed: 'Could not save the settings: {message}',
+    loadFailed: 'Could not load the settings: {message}',
   },
   zh: {
     label: '思考',
@@ -279,5 +383,24 @@ export const COPY = Object.freeze({
     teamDisableWarning: '关闭后可能影响缓存复用、增加后续 token 用量与开销，并影响当前任务的协作效果。',
     teamDisableCancel: '取消',
     teamDisableConfirm: '确认关闭',
+    teamHint: '复杂任务表现更优，但 token 开销更高。',
+    settingsTitle: '思考强度滑块',
+    settingsLead: '自定义模型选择器里的思考强度滑块。修改立即生效，并保存在当前 DSH 主目录中。',
+    colorTitle: '强度颜色',
+    colorHint: '滑块颜色随推理等级变化：强度越高，颜色越从低强度颜色过渡到高强度颜色。',
+    lowColor: '低强度颜色',
+    highColor: '高强度颜色',
+    colorInvalid: '请输入 6 位十六进制颜色，例如 #3b82f6。',
+    previewLabel: '预览',
+    particlesTitle: '粒子特效',
+    particlesLabel: '显示粒子特效',
+    particlesHintOn: '开启：被划过的部分显示粒子效果，并覆盖该区域的档位圆点；未划过的部分仍显示灰色圆点。',
+    particlesHintOff: '关闭：只显示强度颜色和表示强度的档位圆点，不显示粒子。',
+    reset: '恢复默认',
+    saving: '正在保存…',
+    saved: '已保存',
+    loadingSettings: '正在读取设置…',
+    saveFailed: '无法保存设置：{message}',
+    loadFailed: '无法读取设置：{message}',
   },
 })

@@ -1,25 +1,31 @@
 /**
  * Browser-side implementation of the Codex-style reasoning deck inside the
- * DSH model picker, kept free of `window.__ModuleLoader__` so Node tests can
- * exercise it with a fake React/DOM. The loader wrapper is generated into
- * `client.js` by `scripts/build-client.mjs`.
+ * DSH model picker, plus the plugin's settings page. Kept free of
+ * `window.__ModuleLoader__` so Node tests can exercise it with a fake React.
+ * The loader wrapper is generated into `client.js` by
+ * `scripts/build-client.mjs`.
  *
  * The deck is registered into the shipped model picker's options slot
  * (`conversation.input.model.options`) and only exists while the picker's root
  * pane is open. It turns that pane into:
  *
- *        Reasoning level        (top, centred, accent colour)
+ *        Reasoning level        (top, centred, strength colour)
  *            High
  *
  *         Model name  ›          (middle, centred — the shipped model row,
  *                                 clicking it opens the unchanged model list)
  *
- *     ●━━━━━━━━━━━━━━━━●        (bottom: free-drag slider, snaps on release)
+ *     ╭────────────────────╮      (bottom: a slim, fully rounded pill;
+ *     ╰──────────────●─────╯       free-drag thumb, snaps on release)
  *
- *        Agent teamwork   [◉]    (native-style switch, replaces the old row)
+ *        Agent teamwork   [◉]    (inline switch; hovering shows a short hint
+ *                                 in place of the model name)
  *
- * The shipped model list pane (`role="group"` once drilled into) is untouched:
- * our panel attribute is only set while the root pane is on screen.
+ * The pill's fill blends from the low-strength colour to the high-strength
+ * colour as strength rises. Dots marking each level sit inside the pill.
+ * With particles on, the crossed part of the pill is covered by a twinkling
+ * particle field instead of those dots; with particles off, only the colours
+ * and the dots are shown.
  */
 
 /**
@@ -31,13 +37,12 @@ export function createSliderPlugin(React, require, core) {
   const h = React.createElement
   const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = React
   const {
-    COPY, ladderOf, resolveValue, fractionOfIndex, indexFromFraction,
+    COPY, DEFAULT_PREFS, isHexColor, mergePrefs, normalizePrefs, strengthColor,
+    ladderOf, resolveValue, fractionOfIndex, indexFromFraction,
     nextIndexForKey, selectionForStop, selectionFromProjection, normalizeSelection, reasoningFor,
   } = core
 
   const ROOT = 'dsh-rs'
-  /** How long the highest-level celebration stays on screen (ms). */
-  const BURST_MS = 900
 
   /** Locale id from the host locale service, read defensively. */
   function activeLocale(ctx) {
@@ -92,63 +97,114 @@ export function createSliderPlugin(React, require, core) {
     }
   }
 
+  /**
+   * Appearance preferences shared by the deck and the settings page. The deck
+   * renders immediately with the defaults; the Host's saved values replace
+   * them when the read arrives. Saves are optimistic and serialized so rapid
+   * colour-picker input cannot land out of order.
+   */
+  function makePrefsSource(read, write) {
+    let state = { status: 'idle', value: { ...DEFAULT_PREFS }, error: null, saving: false }
+    let confirmed = { ...DEFAULT_PREFS }
+    let inflight
+    let seq = 0
+    let queue = Promise.resolve()
+    const listeners = new Set()
+    const publish = (patch) => { state = { ...state, ...patch }; for (const fn of [...listeners]) fn() }
+    const messageOf = (error) => (error instanceof Error ? error.message : String(error ?? ''))
+    return {
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+      get() { return state },
+      load(force = false) {
+        if (!force && (state.status === 'ready' || state.status === 'loading')) return inflight ?? Promise.resolve(confirmed)
+        if (inflight !== undefined) return inflight
+        publish({ status: 'loading', error: null })
+        inflight = Promise.resolve().then(read).then((result) => {
+          if (result === null || typeof result !== 'object') throw new Error('The settings response is malformed.')
+          confirmed = normalizePrefs(result)
+          publish({ status: 'ready', value: confirmed, error: null })
+          return confirmed
+        }).catch((error) => {
+          try { console.warn('[reasoning-slider] could not load the appearance settings:', error) } catch {}
+          publish({ status: 'error', error: messageOf(error) })
+          return null
+        }).finally(() => { inflight = undefined })
+        return inflight
+      },
+      save(patch) {
+        const next = mergePrefs(state.value, patch)
+        if (next === null) return Promise.resolve(false)
+        const mine = ++seq
+        publish({ value: next, saving: true, error: null })
+        const run = queue.then(() => Promise.resolve().then(() => write(next))).then((result) => {
+          if (result !== null && typeof result === 'object' && result.ok === true) {
+            confirmed = normalizePrefs(result.prefs ?? next)
+            if (mine === seq) publish({ status: 'ready', value: confirmed, saving: false, error: null })
+            return true
+          }
+          const detail = result?.error?.message ?? result?.error?.code ?? ''
+          if (mine === seq) publish({ status: 'ready', value: confirmed, saving: false, error: messageOf(detail) || 'unknown error' })
+          return false
+        }).catch((error) => {
+          if (mine === seq) publish({ status: 'ready', value: confirmed, saving: false, error: messageOf(error) })
+          return false
+        })
+        queue = run.then(() => undefined, () => undefined)
+        return run
+      },
+      reset() { return this.save({ ...DEFAULT_PREFS }) },
+    }
+  }
+
   /** CSS length that places a point at `fraction` along the inset track. */
   function pointLeft(fraction) {
     return 'calc(var(--dsh-rs-inset) + (100% - 2 * var(--dsh-rs-inset)) * ' + Number(fraction.toFixed(4)) + ')'
   }
 
-  /** Deterministic sparkle positions for the highest-level celebration. */
-  const SPARKS = Object.freeze([
-    { x: 9, y: 38, dx: -6, dy: -9, delay: 0, scale: 0.9 },
-    { x: 21, y: 64, dx: 5, dy: -8, delay: 70, scale: 0.7 },
-    { x: 34, y: 30, dx: -4, dy: -10, delay: 120, scale: 1.1 },
-    { x: 48, y: 58, dx: 6, dy: -9, delay: 40, scale: 0.8 },
-    { x: 62, y: 36, dx: -5, dy: -8, delay: 160, scale: 1.0 },
-    { x: 74, y: 62, dx: 4, dy: -10, delay: 90, scale: 0.75 },
-    { x: 86, y: 42, dx: 6, dy: -8, delay: 20, scale: 0.95 },
+  /**
+   * Deterministic particle field. Positions are percentages along the whole
+   * pill; the fill clips them to the crossed part. Dots and four-point
+   * sparkles of different sizes and twinkle speeds.
+   */
+  const PARTICLES = Object.freeze([
+    { x: 5.5, y: 38, size: 3, shape: 'dot', o: 0.95, dur: 2.1, delay: 0.0 },
+    { x: 10, y: 64, size: 2, shape: 'dot', o: 0.7, dur: 1.7, delay: 0.4 },
+    { x: 15, y: 28, size: 2.5, shape: 'dot', o: 0.85, dur: 2.6, delay: 0.9 },
+    { x: 20.5, y: 70, size: 7, shape: 'star', o: 0.95, dur: 2.2, delay: 0.2 },
+    { x: 25, y: 44, size: 2, shape: 'dot', o: 0.65, dur: 1.9, delay: 1.1 },
+    { x: 30, y: 62, size: 3.5, shape: 'dot', o: 1, dur: 2.8, delay: 0.5 },
+    { x: 35.5, y: 34, size: 2.5, shape: 'dot', o: 0.8, dur: 1.6, delay: 0.8 },
+    { x: 40, y: 68, size: 2, shape: 'dot', o: 0.7, dur: 2.3, delay: 1.4 },
+    { x: 45, y: 40, size: 8, shape: 'star', o: 0.9, dur: 2.5, delay: 0.1 },
+    { x: 49.5, y: 60, size: 3, shape: 'dot', o: 0.9, dur: 1.8, delay: 0.7 },
+    { x: 54, y: 30, size: 2, shape: 'dot', o: 0.75, dur: 2.4, delay: 1.2 },
+    { x: 58.5, y: 72, size: 2.5, shape: 'dot', o: 0.85, dur: 2.0, delay: 0.3 },
+    { x: 63, y: 46, size: 3.5, shape: 'dot', o: 0.95, dur: 2.7, delay: 1.0 },
+    { x: 67.5, y: 66, size: 6.5, shape: 'star', o: 0.9, dur: 2.1, delay: 0.6 },
+    { x: 72, y: 34, size: 2.5, shape: 'dot', o: 0.8, dur: 1.7, delay: 1.5 },
+    { x: 76.5, y: 58, size: 3, shape: 'dot', o: 0.9, dur: 2.6, delay: 0.2 },
+    { x: 81, y: 40, size: 2, shape: 'dot', o: 0.7, dur: 2.2, delay: 0.9 },
+    { x: 85.5, y: 70, size: 2.5, shape: 'dot', o: 0.8, dur: 1.9, delay: 0.4 },
+    { x: 90, y: 32, size: 7.5, shape: 'star', o: 0.95, dur: 2.4, delay: 1.3 },
+    { x: 94, y: 60, size: 3, shape: 'dot', o: 0.9, dur: 2.0, delay: 0.7 },
+    { x: 97.5, y: 44, size: 2, shape: 'dot', o: 0.7, dur: 1.8, delay: 1.1 },
   ])
 
   /**
-   * The pill track: a rail, a gradient fill, one visible dot per offered stop,
-   * a thumb that follows the pointer freely while dragging, and a short
-   * celebration when the thumb reaches the highest stop. The selection is
-   * committed once, on release, at the stop nearest to where it was dropped.
+   * The slim pill track: a neutral rail, a strength-coloured gradient fill, a
+   * white circular thumb that follows the pointer freely while dragging, dots
+   * for the offered levels inside the pill, and (when enabled) a particle
+   * field over the crossed part. The selection is committed once, on release,
+   * at the stop nearest to where it was dropped.
    */
-  function Track({ stops, value, disabled, copy, routeKey, celebrate, onChange, onCommit, onCancel, trackRef }) {
-    const [dragging, setDragging] = useState(false)
-    const [dragFraction, setDragFraction] = useState(null)
-    const [burst, setBurst] = useState(0)
+  function Track({ stops, value, disabled, copy, prefs, dragFraction, onDragFraction, onChange, onCommit, onCancel, trackRef }) {
     const drag = useRef(null)
     const last = stops.length - 1
-    // The top-level state only means "settled at the highest stop". Reaching
-    // it is not enough to celebrate: the thumb can pass over the top during a
-    // free drag. `celebrate` is bumped by the deck only when the highest stop
-    // is actually committed (released on, or selected by keyboard).
-    const atTop = last > 0 && value === last
-    const seenCelebrate = useRef(celebrate)
-    const lastRoute = useRef(routeKey)
-    const fraction = dragFraction !== null ? dragFraction : fractionOfIndex(value, stops.length)
+    const dragging = dragFraction !== null
+    const fraction = dragging ? dragFraction : fractionOfIndex(value, stops.length)
     const current = stops[Math.max(0, Math.min(last, value))]
-
-    useEffect(() => {
-      if (lastRoute.current !== routeKey) {
-        lastRoute.current = routeKey
-        seenCelebrate.current = celebrate
-        setBurst(0)
-        return undefined
-      }
-      // Leaving the highest stop (dragging down, a key press, a revert) ends
-      // the celebration at once instead of letting it linger at another stop.
-      if (!atTop) {
-        setBurst(0)
-        return undefined
-      }
-      if (celebrate === seenCelebrate.current) return undefined
-      seenCelebrate.current = celebrate
-      setBurst((count) => count + 1)
-      const timer = setTimeout(() => { setBurst(0) }, BURST_MS)
-      return () => clearTimeout(timer)
-    }, [celebrate, routeKey, atTop])
+    // A single-stop (disabled) track has nothing to cross, so it never shows the particle field.
+    const particles = prefs.particles === true && stops.length > 1
 
     const fractionAt = (clientX) => {
       const el = trackRef.current
@@ -157,7 +213,7 @@ export function createSliderPlugin(React, require, core) {
       // Must match --dsh-rs-inset (the thumb radius) in the stylesheet: the
       // thumb centre travels between inset and width - inset, so the pointer
       // stays exactly under the thumb centre at both ends.
-      const inset = rect.width <= 0 ? 0 : Math.min(rect.width / 2, 14)
+      const inset = rect.width <= 0 ? 0 : Math.min(rect.width / 2, 13)
       const usable = Math.max(1, rect.width - inset * 2)
       const raw = (clientX - rect.left - inset) / usable
       return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0
@@ -175,8 +231,7 @@ export function createSliderPlugin(React, require, core) {
       const next = indexFromFraction(f, stops.length)
       drag.current = { pointerId: event.pointerId, index: next, start: value, fraction: f }
       try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch {}
-      setDragging(true)
-      setDragFraction(f)
+      onDragFraction(f)
       if (next !== value) onChange(next)
     }
     const onPointerMove = (event) => {
@@ -185,7 +240,7 @@ export function createSliderPlugin(React, require, core) {
       // previewed level name follows the nearest stop.
       const f = fractionAt(event.clientX)
       drag.current.fraction = f
-      setDragFraction(f)
+      onDragFraction(f)
       const next = indexFromFraction(f, stops.length)
       if (next !== drag.current.index) {
         drag.current.index = next
@@ -197,8 +252,7 @@ export function createSliderPlugin(React, require, core) {
       const { index, start } = drag.current
       drag.current = null
       try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch {}
-      setDragging(false)
-      setDragFraction(null)
+      onDragFraction(null)
       if (cancelled) onCancel()
       else onCommit(index, start)
     }
@@ -214,8 +268,7 @@ export function createSliderPlugin(React, require, core) {
 
     const classes = ROOT + '-track'
       + (dragging ? ' is-dragging' : '')
-      + (atTop ? ' is-top' : '')
-      + (burst > 0 ? ' is-burst' : '')
+      + (particles ? ' has-particles' : '')
 
     return h('div', {
       ref: trackRef,
@@ -232,7 +285,7 @@ export function createSliderPlugin(React, require, core) {
       title: copy.hint,
       'data-dsh-rs-track': '',
       'data-dsh-rs-dragging': dragging ? 'true' : undefined,
-      'data-dsh-rs-burst': burst > 0 ? 'true' : undefined,
+      'data-dsh-rs-particles': particles ? 'on' : 'off',
       'data-dsh-rs-fraction': Number(fraction.toFixed(4)),
       onPointerDown,
       onPointerMove,
@@ -245,42 +298,45 @@ export function createSliderPlugin(React, require, core) {
       h('span', {
         className: ROOT + '-fill',
         'aria-hidden': 'true',
-        style: { width: 'calc(' + pointLeft(fraction) + ' + var(--dsh-rs-thumb-r, 14px))' },
-      }),
+        style: { width: 'calc(' + pointLeft(fraction) + ' + var(--dsh-rs-thumb-r, 13px))' },
+      },
+        h('span', { className: ROOT + '-fill-gradient', 'aria-hidden': 'true' }),
+        particles
+          ? h('span', { className: ROOT + '-particles', 'aria-hidden': 'true', 'data-dsh-rs-particles-field': '' },
+              PARTICLES.map((p, i) => h('span', {
+                key: i,
+                className: ROOT + '-particle',
+                'data-dsh-rs-particle': p.shape,
+                style: {
+                  left: p.x + '%', top: p.y + '%',
+                  '--dsh-rs-p-size': p.size + 'px',
+                  '--dsh-rs-p-o': String(p.o),
+                  '--dsh-rs-p-dur': p.dur + 's',
+                  '--dsh-rs-p-delay': p.delay + 's',
+                },
+              })))
+          : null,
+      ),
       h('span', { className: ROOT + '-ticks', 'aria-hidden': 'true' },
         stops.map((stop, i) => {
-          // A dot is lit when the coloured fill covers it. While the thumb is
-          // dragged freely between stops this follows the fill edge, not the
-          // previewed stop, so no white dot ever lands on the neutral rail.
-          const lit = fractionOfIndex(i, stops.length) <= fraction + 1e-6
+          const at = fractionOfIndex(i, stops.length)
+          const lit = at <= fraction + 1e-6
+          // With particles on, the crossed part shows the particle field
+          // instead of the level dots there; the dots ahead of the fill stay.
+          if (particles && lit) return null
           return h('span', {
             key: stop.id,
             className: ROOT + '-tick' + (lit ? ' ' + ROOT + '-tick-on' : ''),
             'data-dsh-rs-tick': '',
             'data-dsh-rs-tick-on': lit ? 'true' : 'false',
-            style: { left: pointLeft(fractionOfIndex(i, stops.length)) },
+            style: { left: pointLeft(at) },
           })
         })),
-      burst > 0
-        ? h('span', { className: ROOT + '-sparks', 'aria-hidden': 'true', 'data-dsh-rs-sparks': '' },
-            SPARKS.map((spark, i) => h('span', {
-              key: i,
-              className: ROOT + '-spark',
-              style: {
-                '--dsh-rs-spark-x': spark.x + '%',
-                '--dsh-rs-spark-y': spark.y + '%',
-                '--dsh-rs-spark-dx': spark.dx + 'px',
-                '--dsh-rs-spark-dy': spark.dy + 'px',
-                '--dsh-rs-spark-delay': spark.delay + 'ms',
-                '--dsh-rs-spark-scale': String(spark.scale),
-              },
-            })))
-        : null,
       h('span', {
         className: ROOT + '-thumb',
         'aria-hidden': 'true',
         style: { left: pointLeft(fraction) },
-      }, atTop ? '∞' : ''),
+      }),
     )
   }
 
@@ -301,7 +357,7 @@ export function createSliderPlugin(React, require, core) {
    * Build the deck rendered inside the shipped model picker's root pane.
    * Returns the React component.
    */
-  function makeDeck(ctx, ports, teamStore) {
+  function makeDeck(ctx, ports, teamStore, prefs) {
     const catalog = makeCatalogSource(ports.readCatalog)
 
     function ReasoningDeck(props) {
@@ -312,6 +368,12 @@ export function createSliderPlugin(React, require, core) {
         () => catalog.get(),
         () => catalog.get(),
       )
+      const prefsState = useSyncExternalStore(
+        (listener) => prefs.subscribe(listener),
+        () => prefs.get(),
+        () => prefs.get(),
+      )
+      const appearance = useMemo(() => normalizePrefs(prefsState.value), [prefsState.value])
       const useProjection = typeof props.useProjection === 'function' ? props.useProjection : null
       const projectedRaw = useProjection !== null ? useProjection('modelSelection', value => value ?? null) : undefined
       const teamMode = useProjection !== null ? useProjection('agentTeam', value => value ?? null) : undefined
@@ -336,12 +398,13 @@ export function createSliderPlugin(React, require, core) {
       // A live preview while dragging; kept after a successful save until the
       // durable projection catches up, so the thumb never flicks back.
       const [preview, setPreview] = useState(null) // { index, key, saved }
-      // Bumped whenever the highest stop is committed; the track celebrates.
-      const [celebrate, setCelebrate] = useState(0)
+      // Continuous thumb position while a drag is in progress (null otherwise).
+      const [dragFraction, setDragFraction] = useState(null)
       const [pending, setPending] = useState(null) // selection being saved
       const [failure, setFailure] = useState(null) // { message, retryIndex, fromIndex }
       const [teamPending, setTeamPending] = useState(false)
       const [teamError, setTeamError] = useState(null)
+      const [teamHint, setTeamHint] = useState(false)
       // Optimistic switch position while a save is in flight; null means the
       // durable agentTeam projection is shown.
       const [teamOptimistic, setTeamOptimistic] = useState(null)
@@ -357,15 +420,17 @@ export function createSliderPlugin(React, require, core) {
       propsRef.current = props
       useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
-      // Load the catalog when the deck mounts; a Host-side model change refreshes it.
+      // Load the catalog and the appearance preferences when the deck mounts.
       useEffect(() => {
         if (sessionId === undefined) return
         void catalog.load()
+        void prefs.load()
       }, [sessionId])
       useEffect(() => {
         if (typeof ports.subscribeCatalog !== 'function') return
         return ports.subscribeCatalog(() => { void catalog.load(true) })
       }, [])
+
 
       // Mark the shipped menu surface as our root pane and own the keyboard
       // walk over its rows (the shipped walk would land on the hidden native
@@ -434,7 +499,7 @@ export function createSliderPlugin(React, require, core) {
       // and any save still in flight for the old route is no longer ours.
       useEffect(() => {
         generation.current += 1
-        setPreview(null); setPending(null); setFailure(null); setTeamError(null)
+        setPreview(null); setPending(null); setFailure(null); setTeamError(null); setDragFraction(null)
       }, [routeKey, sessionId])
 
       // Once the Host projection has moved past the value recorded at submit,
@@ -451,6 +516,8 @@ export function createSliderPlugin(React, require, core) {
       const saving = pending !== null
       const locked = props.locked === true
       const usable = !locked && ladder.stops.length > 1
+      const stopCount = ladder.stops.length
+      const liveFraction = dragFraction !== null ? dragFraction : fractionOfIndex(shownIndex, stopCount)
 
       const commit = useCallback((index, fromIndex) => {
         if (projected === null) return
@@ -483,10 +550,6 @@ export function createSliderPlugin(React, require, core) {
           if (result !== null && typeof result === 'object' && result.ok === true) {
             setPreview({ index, key: routeKey, saved: true })
             setFailure(null)
-            // The Host accepted the highest stop: celebrate briefly. Not on a
-            // release that lands back on the same stop, not on load, not when
-            // the model changes underneath the thumb, and not on failure.
-            if (ladder.stops.length > 1 && index === ladder.stops.length - 1) setCelebrate((count) => count + 1)
             return
           }
           const error = result !== null && typeof result === 'object' ? result.error : undefined
@@ -581,6 +644,26 @@ export function createSliderPlugin(React, require, core) {
       // would make the slider look empty for a moment on every save. While the
       // catalog is still loading, keep naming the level in effect.
       const levelText = label !== '' ? label : '—'
+      const strength = strengthColor(appearance, liveFraction)
+
+      // The teamwork hint is drawn by the model row's own ::after pseudo
+      // element (the row is a shipped button we must not restructure), so the
+      // localized text is handed to CSS as an attribute on that button. The
+      // user's colours and the current strength colour are written to the
+      // marked surface at the same time: the deck root is display:contents and
+      // cannot carry inherited custom properties itself.
+      useEffect(() => {
+        const root = rootRef.current
+        const menu = root !== null && root !== undefined && typeof root.closest === 'function' ? root.closest('[data-model-menu]') : null
+        if (menu === null) return undefined
+        const row = typeof menu.querySelector === 'function' ? menu.querySelector(':scope > button[role="menuitem"]:has([data-provider-id])') : null
+        row?.setAttribute?.('data-dsh-rs-hint', copy.teamHint)
+        menu.style.setProperty('--dsh-rs-low', appearance.lowColor)
+        menu.style.setProperty('--dsh-rs-high', appearance.highColor)
+        menu.style.setProperty('--dsh-rs-strength', strength)
+        menu.setAttribute('data-dsh-rs-strength', strength)
+        return () => { row?.removeAttribute?.('data-dsh-rs-hint') }
+      }, [copy.teamHint, appearance.lowColor, appearance.highColor, strength])
 
       return h('div', {
         ref: rootRef,
@@ -588,6 +671,9 @@ export function createSliderPlugin(React, require, core) {
         'data-dsh-rs-deck': '',
         'data-dsh-rs-state': saving ? 'saving' : unsupported ? 'unsupported' : loading ? 'loading' : 'ready',
         'data-dsh-rs-explicit': settled.explicit ? 'true' : 'false',
+        'data-dsh-rs-particles': appearance.particles ? 'on' : 'off',
+        'data-dsh-rs-strength': strength,
+        'data-dsh-rs-team-hint': teamHint ? 'shown' : undefined,
       },
         h('div', { className: ROOT + '-level' },
           h('span', { className: ROOT + '-level-label', 'aria-hidden': 'true' }, copy.levelLabel),
@@ -602,8 +688,9 @@ export function createSliderPlugin(React, require, core) {
                 value: shownIndex,
                 disabled,
                 copy,
-                routeKey,
-                celebrate,
+                prefs: appearance,
+                dragFraction,
+                onDragFraction: setDragFraction,
                 trackRef,
                 onChange: onPreview,
                 onCommit: commit,
@@ -623,10 +710,15 @@ export function createSliderPlugin(React, require, core) {
                 className: ROOT + '-switch',
                 'aria-checked': teamEnabled ? 'true' : 'false',
                 'aria-label': copy.team,
-                title: copy.team,
+                'aria-description': copy.teamHint,
+                title: copy.teamHint,
                 disabled: teamPending || teamLocked,
                 'data-dsh-rs-team': '',
                 'data-dsh-rs-team-pending': teamPending ? 'true' : undefined,
+                onMouseEnter: () => { setTeamHint(true) },
+                onMouseLeave: () => { setTeamHint(false) },
+                onFocus: () => { setTeamHint(true) },
+                onBlur: () => { setTeamHint(false) },
                 onClick: onToggleTeam,
               }, h('span', { className: ROOT + '-switch-thumb', 'aria-hidden': 'true' })),
             )
@@ -750,15 +842,157 @@ export function createSliderPlugin(React, require, core) {
     return TeamConfirmOverlay
   }
 
+  /**
+   * Settings page section (`settings.section`): strength gradient colours and
+   * the particle-effect switch. Writes through the shared preferences store,
+   * so the open deck and the settings page always agree.
+   */
+  function makeSettings(ctx, ports, prefs) {
+    function ReasoningSettings() {
+      const { copy } = useLocale(ctx)
+      const state = useSyncExternalStore(
+        (listener) => prefs.subscribe(listener),
+        () => prefs.get(),
+        () => prefs.get(),
+      )
+      const value = useMemo(() => normalizePrefs(state.value), [state.value])
+      const [draft, setDraft] = useState({ low: value.lowColor, high: value.highColor })
+      const [textError, setTextError] = useState(null)
+      // 'idle' | 'saving' | 'error' (a save failed) | 'saved' (a reset went through)
+      const [saveNote, setSaveNote] = useState('idle')
+      const savedByReset = useRef(false)
+      const mounted = useRef(true)
+      useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+      useEffect(() => { void prefs.load() }, [])
+      // Follow external changes (reset, another page) in the text fields.
+      useEffect(() => { setDraft({ low: value.lowColor, high: value.highColor }) }, [value.lowColor, value.highColor])
+      // Keep the status line up to date: "Saving…" while a write is in flight,
+      // then cleared once confirmed. A failed save keeps its error until the
+      // next attempt or a reset.
+      useEffect(() => {
+        if (state.saving === true) { setSaveNote('saving'); return }
+        setSaveNote((current) => {
+          if (current !== 'saving') return current
+          if (state.error) return 'error'
+          return savedByReset.current ? 'saved' : 'idle'
+        })
+        savedByReset.current = false
+      }, [state.saving, state.error])
+
+      // `field` is the short draft key ('low' | 'high'); the saved preference
+      // key is its plural-suffixed form ('lowColor' | 'highColor').
+      const prefKeyOf = field => field + 'Color'
+      const commitColor = (field, next) => {
+        if (!isHexColor(next)) { setTextError(copy.colorInvalid); return }
+        setTextError(null)
+        savedByReset.current = false
+        setSaveNote('idle')
+        void prefs.save({ [prefKeyOf(field)]: next })
+      }
+      const onText = (field, text) => {
+        setDraft(current => ({ ...current, [field]: text }))
+        const normalized = String(text ?? '').trim()
+        if (isHexColor(normalized)) { setTextError(null); savedByReset.current = false; setSaveNote('idle'); void prefs.save({ [prefKeyOf(field)]: normalized.toLowerCase() }) }
+        else setTextError(copy.colorInvalid)
+      }
+      const onBlur = (field) => {
+        const typed = String(draft[field] ?? '').trim()
+        if (!isHexColor(typed)) {
+          setDraft(current => ({ ...current, [field]: value[prefKeyOf(field)] }))
+          setTextError(null)
+        } else {
+          setDraft(current => ({ ...current, [field]: typed.toLowerCase() }))
+        }
+      }
+      const previewStrength = strengthColor(value, 0.62)
+      const status = saveNote === 'saving'
+        ? { kind: 'saving', text: copy.saving }
+        : saveNote === 'error' && state.error !== null && state.error !== undefined
+          ? { kind: 'error', text: copy.saveFailed.replace('{message}', state.error) }
+          : saveNote === 'saved' ? { kind: 'saved', text: copy.saved } : null
+      const loading = state.status === 'loading' && state.saving !== true
+      const resetAll = () => { setTextError(null); savedByReset.current = true; void prefs.reset() }
+
+      const colorRow = (field, label) => {
+        const current = value[prefKeyOf(field)]
+        const typed = String(draft[field] ?? '')
+        return h('div', { className: ROOT + '-set-row' },
+          h('label', { className: ROOT + '-set-label', htmlFor: ROOT + '-set-' + field }, label),
+          h('div', { className: ROOT + '-set-color-ctl' },
+            h('input', {
+              id: ROOT + '-set-' + field + '-picker', type: 'color', className: ROOT + '-set-color',
+              value: current, 'aria-label': label,
+              'data-dsh-rs-color': field,
+              onChange: event => { const next = event.target.value; setDraft(state => ({ ...state, [field]: next })); commitColor(field, next) },
+            }),
+            h('input', {
+              id: ROOT + '-set-' + field, type: 'text', className: ROOT + '-set-hex', value: typed, spellCheck: false,
+              autoComplete: 'off', autoCapitalize: 'off', maxLength: 7, 'aria-invalid': isHexColor(typed.trim()) ? undefined : 'true',
+              'aria-label': label + ' hex', 'data-dsh-rs-hex': field,
+              onChange: event => { onText(field, event.target.value) },
+              onBlur: () => { onBlur(field) },
+            })))
+      }
+
+      return h('div', { className: ROOT + '-set', 'data-dsh-rs-settings': '' },
+        h('h2', { className: ROOT + '-set-title' }, copy.settingsTitle),
+        h('p', { className: ROOT + '-set-lead' }, copy.settingsLead),
+        loading ? h('p', { className: ROOT + '-set-lead', role: 'status' }, copy.loadingSettings) : null,
+        h('section', { className: ROOT + '-set-group', 'aria-labelledby': ROOT + '-set-colors-title' },
+          h('h3', { id: ROOT + '-set-colors-title', className: ROOT + '-set-group-title' }, copy.colorTitle),
+          h('div', { className: ROOT + '-set-card' },
+            h('p', { className: ROOT + '-set-hint' }, copy.colorHint),
+            colorRow('low', copy.lowColor),
+            colorRow('high', copy.highColor),
+            textError !== null ? h('p', { className: ROOT + '-set-error', role: 'alert' }, textError) : null,
+            h('div', { className: ROOT + '-set-preview-wrap' },
+              h('span', { className: ROOT + '-set-preview-label' }, copy.previewLabel),
+              h('span', { className: ROOT + '-set-preview', 'data-dsh-rs-preview': '', 'aria-hidden': 'true', style: { '--dsh-rs-low': value.lowColor, '--dsh-rs-high': value.highColor, '--dsh-rs-strength': previewStrength } },
+                h('span', { className: ROOT + '-set-preview-rail' }),
+                h('span', { className: ROOT + '-set-preview-fill' },
+                  h('span', { className: ROOT + '-set-preview-gradient' })),
+                h('span', { className: ROOT + '-set-preview-dots' },
+                  [0.25, 0.5, 0.75].map((at, i) => h('span', { key: i, className: ROOT + '-set-preview-dot' + (at <= 0.62 ? ' is-on' : ''), style: { left: (at * 100) + '%' } }))),
+                h('span', { className: ROOT + '-set-preview-thumb', style: { left: '62%' } }),
+              ),
+            ),
+          ),
+        ),
+        h('section', { className: ROOT + '-set-group', 'aria-labelledby': ROOT + '-set-particles-title' },
+          h('h3', { id: ROOT + '-set-particles-title', className: ROOT + '-set-group-title' }, copy.particlesTitle),
+          h('div', { className: ROOT + '-set-card' },
+            h('div', { className: ROOT + '-set-row' },
+              h('label', { className: ROOT + '-set-label', htmlFor: ROOT + '-set-particles' }, copy.particlesLabel),
+              h('button', {
+                id: ROOT + '-set-particles', type: 'button', role: 'switch', className: ROOT + '-switch',
+                'aria-checked': value.particles ? 'true' : 'false', 'aria-label': copy.particlesLabel,
+                'data-dsh-rs-prefs-particles': '', disabled: saveNote === 'saving',
+                onClick: () => { savedByReset.current = false; setSaveNote('idle'); void prefs.save({ particles: !value.particles }) },
+              }, h('span', { className: ROOT + '-switch-thumb', 'aria-hidden': 'true' })),
+            ),
+            h('p', { className: ROOT + '-set-hint', 'data-dsh-rs-particles-hint': '' }, value.particles ? copy.particlesHintOn : copy.particlesHintOff),
+          ),
+        ),
+        h('div', { className: ROOT + '-set-footer' },
+          status !== null
+            ? h('span', { className: ROOT + '-set-status', role: status.kind === 'error' ? 'alert' : 'status', 'data-dsh-rs-settings-status': status.kind }, status.text)
+            : h('span', { className: ROOT + '-set-status', role: 'status', 'data-dsh-rs-settings-status': 'idle' }),
+          h('button', { type: 'button', className: ROOT + '-set-reset', 'data-dsh-rs-settings-reset': '', disabled: saveNote === 'saving', onClick: resetAll }, copy.reset),
+        ),
+      )
+    }
+    ReasoningSettings.displayName = 'ReasoningSettings'
+    return ReasoningSettings
+  }
+
   const STYLE = `
 /* ---------- the picker root pane becomes the reasoning deck ---------- */
 [data-model-menu][data-dsh-rs-panel="root"] {
-  /* Alias tokens carry the panel surfaces and text so they follow the
-     appearance switch. The reference's purple pill has no alias token, so the
-     fill uses the theme's static violet palette: a medium violet that keeps
-     white dots readable at the left, deepening toward the right. */
-  --dsh-rs-accent-a: var(--dsw-static-violet-600, #7c3aed);
-  --dsh-rs-accent-b: color-mix(in srgb, var(--dsw-static-violet-600, #7c3aed) 62%, var(--dsw-static-neutral-bluish-1000, #0f1115));
+  /* Panel surfaces and text follow the alias tokens (light/dark). The
+     strength gradient colours arrive as --dsh-rs-low / --dsh-rs-high on the
+     deck root; the defaults are the blue and violet endpoints. */
+  --dsh-rs-low: #3b82f6;
+  --dsh-rs-high: #8b5cf6;
   --dsh-rs-on-fill: var(--dsw-alias-label-on-color, #ffffff);
   --dsh-rs-thumb-face: var(--dsw-static-neutral-bluish-00, #ffffff);
   --dsh-rs-thumb-ink: var(--dsw-static-neutral-bluish-1000, #0f1115);
@@ -770,8 +1004,21 @@ export function createSliderPlugin(React, require, core) {
   gap: 0;
   border-radius: var(--dsw-radius-lg, 16px);
   align-items: stretch;
+  overflow: visible;
 }
+/* The deck root carries the user's colours as inline custom properties. As a
+   display:contents box it generates no CSS box of its own, so descendants
+   could not inherit them; the shipped surface is therefore marked with the
+   deck class too and receives the gradient tokens directly. */
 [data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-deck { display: contents; }
+[data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id])::after {
+  content: attr(data-dsh-rs-hint);
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 0 8px;
+  pointer-events: none; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--dsw-alias-label-primary, #f9fafb); font-size: 12px; line-height: 18px; font-weight: 500; letter-spacing: 0;
+  opacity: 0; transition: opacity 120ms ease;
+}
+[data-model-menu][data-dsh-rs-panel="root"]:has(.${ROOT}-deck[data-dsh-rs-team-hint="shown"]) > button[role="menuitem"]:has([data-provider-id])::after { opacity: 1; }
 [data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-level { order: 1; }
 [data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) { order: 2; }
 [data-model-menu][data-dsh-rs-panel="root"] .${ROOT}-slider-block { order: 3; }
@@ -785,7 +1032,7 @@ export function createSliderPlugin(React, require, core) {
 
 /* the shipped model row, restyled as the centred model name */
 [data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) {
-  box-sizing: border-box; width: 100%; height: 36px; padding: 0 8px; margin: 2px 0 0;
+  position: relative; box-sizing: border-box; width: 100%; height: 36px; padding: 0 8px; margin: 2px 0 0;
   display: flex; align-items: center; justify-content: center; gap: 2px;
   background: transparent; border: none; border-radius: var(--dsw-radius-sm, 8px);
   color: var(--dsw-alias-label-primary, #f9fafb);
@@ -795,9 +1042,11 @@ export function createSliderPlugin(React, require, core) {
 [data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) > span:first-child { display: none; }
 [data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) > span:nth-child(2) {
   flex: 0 1 auto; min-width: 0; color: inherit; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: opacity 120ms ease;
 }
 [data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]) > svg {
   flex: none; width: 15px; height: 15px; color: var(--dsw-alias-label-tertiary, #adb2b8);
+  transition: opacity 120ms ease;
 }
 [data-model-menu][data-dsh-rs-panel="root"] > button[role="menuitem"]:has([data-provider-id]):hover {
   background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12));
@@ -806,6 +1055,11 @@ export function createSliderPlugin(React, require, core) {
   background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12));
   box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6));
 }
+/* While the teamwork hint is shown it covers the model name in the same spot;
+   the row stays mounted and only its contents are faded out. */
+[data-model-menu][data-dsh-rs-panel="root"]:has(.${ROOT}-deck[data-dsh-rs-team-hint="shown"]) > button[role="menuitem"]:has([data-provider-id]) > span:nth-child(2),
+[data-model-menu][data-dsh-rs-panel="root"]:has(.${ROOT}-deck[data-dsh-rs-team-hint="shown"]) > button[role="menuitem"]:has([data-provider-id]) > svg { opacity: 0; }
+
 
 /* ---------- reasoning level header (top, centred) ---------- */
 .${ROOT}-level {
@@ -820,114 +1074,105 @@ export function createSliderPlugin(React, require, core) {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   max-width: 100%; min-height: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: 0.01em;
-  color: var(--dsw-alias-state-done-primary, #7c3aed);
+  color: var(--dsh-rs-strength, var(--dsh-rs-high));
   font-variant-numeric: tabular-nums;
+  transition: color 140ms ease;
 }
-.${ROOT}-deck[data-dsh-rs-explicit="false"] .${ROOT}-level-value { color: color-mix(in srgb, var(--dsw-alias-state-done-primary, #7c3aed) 86%, var(--dsw-alias-label-secondary, #8a8f98)); }
+.${ROOT}-deck[data-dsh-rs-explicit="false"] .${ROOT}-level-value { color: color-mix(in srgb, var(--dsh-rs-strength, var(--dsh-rs-high)) 84%, var(--dsw-alias-label-secondary, #8a8f98)); }
 .${ROOT}-spinner {
-  flex: none; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%;
+  flex: none; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; corner-shape: round;
   border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
   border-top-color: currentColor; animation: ${ROOT}-spin 700ms linear infinite;
 }
 @keyframes ${ROOT}-spin { to { transform: rotate(360deg); } }
 .${ROOT}-pending { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-/* ---------- slider block (bottom) ---------- */
-.${ROOT}-slider-block { display: flex; flex-direction: column; min-width: 0; padding: 8px 0 2px; }
+/* ---------- slider block ---------- */
+.${ROOT}-slider-block { display: flex; flex-direction: column; min-width: 0; padding: 10px 0 0; }
 .${ROOT}-track {
-  --dsh-rs-inset: 14px;
-  --dsh-rs-thumb-r: 14px;
-  position: relative; box-sizing: border-box; width: 100%; height: 40px; margin-bottom: 15px;
-  border-radius: 999px; cursor: pointer; touch-action: none; outline: none;
+  --dsh-rs-inset: 13px;
+  --dsh-rs-thumb-r: 13px;
+  --dsh-rs-pill-h: 22px;
+  container-type: inline-size;
+  position: relative; box-sizing: border-box; width: 100%; height: 36px;
+  border-radius: 999px; corner-shape: round; cursor: pointer; touch-action: none; outline: none;
   user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
 }
 .${ROOT}-track[aria-disabled="true"] { cursor: default; opacity: 0.55; }
-.${ROOT}-track:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); outline-offset: 3px; }
+.${ROOT}-track:focus-visible { outline: 2px solid var(--dsh-rs-strength, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6))); outline-offset: 4px; }
 .${ROOT}-rail {
-  position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
+  position: absolute; left: 0; right: 0; top: 50%; height: var(--dsh-rs-pill-h, 22px); transform: translateY(-50%);
+  border-radius: 999px; corner-shape: round; pointer-events: none;
   background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 24%, transparent);
   box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2, rgba(127,127,127,0.18));
 }
+/* The fill is a rounded clip that grows with the thumb. Inside it, the
+   gradient spans the WHOLE pill (100cqw = track width), so the colour at any
+   point is fixed: low colour at the left end, high colour at the right end,
+   revealing as strength rises. */
 .${ROOT}-fill {
-  position: absolute; left: 0; top: 0; height: 100%; border-radius: 999px; pointer-events: none;
-  background: linear-gradient(90deg, var(--dsh-rs-accent-a, #4176e6) 0%, var(--dsh-rs-accent-b, #7c3aed) 100%);
-  overflow: hidden; will-change: width;
+  position: absolute; left: 0; top: 50%; height: var(--dsh-rs-pill-h, 22px); transform: translateY(-50%);
+  border-radius: 999px; corner-shape: round; pointer-events: none; overflow: hidden; will-change: width;
 }
 .${ROOT}-track:not(.is-dragging) .${ROOT}-fill { transition: width 170ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-/* One dot per offered level, in a lane directly under the pill so the thumb
-   never hides the dot of the level it currently sits on: every stop stays
-   visible at all times. A dot is filled (accent colour) once the coloured
-   fill has reached its position, and unfilled (neutral label colour) before
-   that. Both states use theme tokens and read clearly in light and dark. */
-.${ROOT}-ticks {
-  position: absolute; left: 0; right: 0; top: calc(100% + 8px); height: 8px; pointer-events: none;
+.${ROOT}-fill-gradient {
+  position: absolute; left: 0; top: 0; height: 100%; width: 100cqw; pointer-events: none;
+  background: linear-gradient(90deg, var(--dsh-rs-low, #3b82f6) 0%, var(--dsh-rs-high, #8b5cf6) 100%);
 }
+/* Level dots live inside the pill. Uncrossed dots use the secondary label
+   colour (readable on the neutral rail in both themes); dots the fill has
+   reached switch to the on-fill colour. With particles on, crossed dots are
+   not rendered at all: the particle field covers that region instead. */
+.${ROOT}-ticks { position: absolute; inset: 0; pointer-events: none; }
 .${ROOT}-tick {
   position: absolute; top: 50%; box-sizing: border-box; width: 6px; height: 6px; margin: -3px 0 0 -3px;
   border-radius: 50%; corner-shape: round; pointer-events: none;
-  background: var(--dsw-alias-label-tertiary, #8a8f98);
-  transition: background-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
+  background: var(--dsw-alias-label-secondary, #8a8f98);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-alias-bg-base, #151517) 30%, transparent);
+  transition: background-color 120ms ease, opacity 120ms ease;
 }
 .${ROOT}-tick-on {
-  background: var(--dsw-alias-state-done-primary, #7c3aed);
-  transform: scale(1.2);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-done-primary, #7c3aed) 22%, transparent);
+  background: var(--dsh-rs-on-fill, #ffffff); opacity: 0.96;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-static-neutral-bluish-1000, #0f1115) 16%, transparent);
 }
 .${ROOT}-thumb {
-  position: absolute; top: 50%; box-sizing: border-box; width: 28px; height: 28px; margin: -14px 0 0 -14px;
-  display: grid; place-items: center; border-radius: 50%; corner-shape: round; pointer-events: none; user-select: none;
+  position: absolute; top: 50%; box-sizing: border-box; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+  border-radius: 50%; corner-shape: round; pointer-events: none; user-select: none;
   background: var(--dsh-rs-thumb-face, #ffffff);
-  color: var(--dsh-rs-thumb-ink, #0f1115);
-  font-family: inherit; font-size: 17px; line-height: 1; font-weight: 600; letter-spacing: 0;
-  box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dsh-rs-thumb-face, #ffffff) 92%, transparent), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12));
   will-change: left, transform;
 }
 .${ROOT}-track:not(.is-dragging) .${ROOT}-thumb { transition: left 170ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .${ROOT}-track.is-dragging { cursor: grabbing; }
-.${ROOT}-track.is-dragging .${ROOT}-thumb { transform: scale(1.06); }
+.${ROOT}-track.is-dragging .${ROOT}-thumb { transform: scale(1.08); }
 @media (hover: hover) {
   .${ROOT}-track:not([aria-disabled="true"]):not(.is-dragging):hover .${ROOT}-thumb { transform: scale(1.06); }
 }
+/* ---------- particle field over the crossed part ---------- */
+.${ROOT}-particles {
+  position: absolute; left: 0; top: 0; height: 100%; width: 100cqw; pointer-events: none;
+}
+.${ROOT}-particle {
+  position: absolute; display: block; width: var(--dsh-rs-p-size, 3px); height: var(--dsh-rs-p-size, 3px);
+  margin: calc(var(--dsh-rs-p-size, 3px) / -2) 0 0 calc(var(--dsh-rs-p-size, 3px) / -2);
+  background: var(--dsh-rs-on-fill, #ffffff); opacity: var(--dsh-rs-p-o, 0.9);
+  animation: ${ROOT}-twinkle var(--dsh-rs-p-dur, 2.2s) ease-in-out var(--dsh-rs-p-delay, 0s) infinite;
+  will-change: opacity, transform;
+}
+.${ROOT}-particle[data-dsh-rs-particle="dot"] { border-radius: 50%; corner-shape: round; }
+.${ROOT}-particle[data-dsh-rs-particle="star"] {
+  border-radius: 0;
+  clip-path: polygon(50% 0%, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0% 50%, 39% 39%);
+}
+@keyframes ${ROOT}-twinkle {
+  0%, 100% { opacity: var(--dsh-rs-p-o, 0.9); transform: scale(1); }
+  50% { opacity: calc(var(--dsh-rs-p-o, 0.9) * 0.28); transform: scale(0.68); }
+}
 .${ROOT}-placeholder {
-  display: flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 12px;
+  display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px;
   border-radius: 999px; text-align: center;
   background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 14%, transparent);
   color: var(--dsw-alias-label-tertiary, #adb2b8); font-size: 12px; line-height: 17px;
-}
-
-/* ---------- highest-level celebration (brief, theme-token colours only) ---------- */
-.${ROOT}-sparks { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
-.${ROOT}-spark {
-  position: absolute; left: var(--dsh-rs-spark-x); top: var(--dsh-rs-spark-y);
-  width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; corner-shape: round;
-  background: var(--dsh-rs-on-fill, #ffffff); opacity: 0; pointer-events: none;
-}
-.${ROOT}-fill::after {
-  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  background: linear-gradient(100deg, transparent 18%, color-mix(in srgb, var(--dsh-rs-on-fill, #ffffff) 75%, transparent) 50%, transparent 82%);
-  transform: translateX(-100%); opacity: 0;
-}
-.${ROOT}-track.is-burst .${ROOT}-fill::after { animation: ${ROOT}-sheen 760ms ease-out both; }
-@keyframes ${ROOT}-sheen {
-  0% { transform: translateX(-100%); opacity: 0; }
-  22% { opacity: 0.85; }
-  100% { transform: translateX(100%); opacity: 0; }
-}
-.${ROOT}-track.is-burst .${ROOT}-spark {
-  animation: ${ROOT}-spark 720ms ease-out var(--dsh-rs-spark-delay, 0ms) both;
-}
-@keyframes ${ROOT}-spark {
-  0% { opacity: 0; transform: translate(0, 0) scale(0.3); }
-  28% { opacity: 1; transform: translate(calc(var(--dsh-rs-spark-dx) * 0.35), calc(var(--dsh-rs-spark-dy) * 0.35)) scale(var(--dsh-rs-spark-scale)); }
-  100% { opacity: 0; transform: translate(var(--dsh-rs-spark-dx), var(--dsh-rs-spark-dy)) scale(0.4); }
-}
-.${ROOT}-track.is-burst .${ROOT}-thumb {
-  animation: ${ROOT}-pulse 680ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-@keyframes ${ROOT}-pulse {
-  0% { transform: scale(1); box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), 0 0 0 0 var(--dsh-rs-accent-b, #7c3aed), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
-  38% { transform: scale(1.18); box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), 0 0 0 7px color-mix(in srgb, var(--dsh-rs-accent-b, #7c3aed) 45%, transparent), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
-  100% { transform: scale(1); box-shadow: 0 0 0 2px var(--dsh-rs-thumb-face, #ffffff), 0 0 0 14px transparent, var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
 }
 
 /* ---------- agent teamwork as an inline switch ---------- */
@@ -939,6 +1184,7 @@ export function createSliderPlugin(React, require, core) {
 .${ROOT}-team-label {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary, #f9fafb);
+  transition: color 120ms ease;
 }
 .${ROOT}-switch {
   box-sizing: border-box; position: relative; flex: none; width: 36px; height: 20px; padding: 2px;
@@ -1015,16 +1261,78 @@ export function createSliderPlugin(React, require, core) {
 }
 .${ROOT}-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary, #f9fafb)); }
 
+/* ---------- settings page section (settings.section) ---------- */
+.${ROOT}-set {
+  display: flex; flex-direction: column; gap: 24px; width: 100%; min-width: 0; padding: 8px 0;
+  color: var(--dsw-alias-label-primary, #f9fafb); font-size: 13px; line-height: 20px; text-align: left;
+}
+.${ROOT}-set-title { margin: 0 0 -12px; font-size: 18px; line-height: 28px; font-weight: 500; }
+.${ROOT}-set-lead { margin: 0; color: var(--dsw-alias-label-secondary, #cfd3d6); font-size: 13px; line-height: 20px; max-width: 640px; }
+.${ROOT}-set-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.${ROOT}-set-group-title { margin: 0; font-size: 13px; font-weight: 500; line-height: 22px; color: var(--dsw-alias-label-primary, #f9fafb); }
+.${ROOT}-set-card {
+  display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 12px 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2, rgba(127,127,127,0.2)));
+  border-radius: var(--dsw-radius-xl, 20px);
+  background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1, #232324));
+}
+.${ROOT}-set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; min-width: 0; }
+.${ROOT}-set-row + .${ROOT}-set-row { border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.12)); }
+.${ROOT}-set-label { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary, #f9fafb); }
+.${ROOT}-set-hint { margin: 0; color: var(--dsw-alias-label-secondary, #cfd3d6); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.${ROOT}-set-error { margin: 2px 0 0; color: var(--dsw-alias-state-error-primary, #e5484d); font-size: 12px; line-height: 18px; }
+.${ROOT}-set-color-ctl { display: flex; align-items: center; gap: 8px; flex: none; }
+.${ROOT}-set-color {
+  box-sizing: border-box; width: 38px; height: 30px; padding: 0; margin: 0; flex: none; cursor: pointer;
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127,127,127,0.35)); border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent; appearance: none; -webkit-appearance: none; outline: none;
+}
+.${ROOT}-set-color::-webkit-color-swatch-wrapper { padding: 2px; }
+.${ROOT}-set-color::-webkit-color-swatch { border: none; border-radius: 5px; }
+.${ROOT}-set-color::-moz-color-swatch { border: none; border-radius: 5px; }
+.${ROOT}-set-color:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); outline-offset: 2px; }
+.${ROOT}-set-hex {
+  box-sizing: border-box; width: 92px; height: 30px; padding: 0 8px; margin: 0; flex: none;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.2)); border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent; color: var(--dsw-alias-label-primary, #f9fafb); outline: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 20px; letter-spacing: 0.01em;
+}
+.${ROOT}-set-hex:focus-visible { border-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)) 28%, transparent); }
+.${ROOT}-set-hex[aria-invalid="true"] { border-color: var(--dsw-alias-state-error-primary, #e5484d); }
+.${ROOT}-set-preview-wrap { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.12)); }
+.${ROOT}-set-preview-label { flex: none; font-size: 12px; color: var(--dsw-alias-label-secondary, #cfd3d6); }
+.${ROOT}-set-preview { position: relative; display: block; flex: 1 1 auto; max-width: 240px; height: 26px; container-type: inline-size; }
+.${ROOT}-set-preview-rail { position: absolute; left: 0; right: 0; top: 50%; height: 20px; transform: translateY(-50%); border-radius: 999px; corner-shape: round; background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 24%, transparent); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2, rgba(127,127,127,0.18)); }
+.${ROOT}-set-preview-fill { position: absolute; left: 0; top: 50%; height: 20px; width: 62%; transform: translateY(-50%); border-radius: 999px; corner-shape: round; overflow: hidden; }
+.${ROOT}-set-preview-gradient { position: absolute; left: 0; top: 0; height: 100%; width: 100cqw; background: linear-gradient(90deg, var(--dsh-rs-low, #3b82f6) 0%, var(--dsh-rs-high, #8b5cf6) 100%); }
+.${ROOT}-set-preview-dot { position: absolute; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; corner-shape: round; background: var(--dsw-alias-label-secondary, #8a8f98); }
+.${ROOT}-set-preview-dot.is-on { background: var(--dsw-alias-label-on-color, #ffffff); }
+.${ROOT}-set-preview-thumb { position: absolute; top: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; corner-shape: round; background: var(--dsh-rs-thumb-face, #ffffff); box-shadow: var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
+.${ROOT}-set-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.${ROOT}-set-status { min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #cfd3d6); overflow-wrap: anywhere; }
+.${ROOT}-set-status[data-dsh-rs-settings-status="error"] { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.${ROOT}-set-status[data-dsh-rs-settings-status="saved"] { color: var(--dsw-alias-state-success-primary, #22c55e); }
+.${ROOT}-set-reset {
+  box-sizing: border-box; flex: none; min-height: 30px; padding: 0 12px; border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127,127,127,0.35)); background: transparent;
+  color: var(--dsw-alias-label-primary, #f9fafb); font: inherit; font-size: 12.5px; line-height: 20px; cursor: pointer; outline: none;
+}
+.${ROOT}-set-reset:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12)); }
+.${ROOT}-set-reset:focus-visible { box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); }
+.${ROOT}-set-reset:disabled { opacity: 0.55; cursor: default; }
+
 @media (prefers-reduced-motion: reduce) {
-  .${ROOT}-thumb, .${ROOT}-fill, .${ROOT}-tick, .${ROOT}-switch, .${ROOT}-switch-thumb { transition: none; }
+  .${ROOT}-thumb, .${ROOT}-fill, .${ROOT}-tick, .${ROOT}-switch, .${ROOT}-switch-thumb, .${ROOT}-level-value { transition: none; }
   .${ROOT}-spinner, .${ROOT}-switch-thumb { animation: none; }
-  .${ROOT}-track.is-burst .${ROOT}-thumb, .${ROOT}-track.is-burst .${ROOT}-fill::after { animation: none; }
-  .${ROOT}-spark { display: none; }
+  .${ROOT}-particle { animation: none; opacity: var(--dsh-rs-p-o, 0.9); }
 }
 @media (max-width: 360px) {
   [data-model-menu][data-dsh-rs-panel="root"] { padding-left: 12px; padding-right: 12px; }
 }
 `
 
-  return { makeDeck, makeTeamOverlay, makeTeamConfirmStore, STYLE, catalogSource: makeCatalogSource, BURST_MS }
+  return {
+    makeDeck, makeTeamOverlay, makeTeamConfirmStore, makeSettings,
+    makePrefsSource, makeCatalogSource, STYLE,
+  }
 }

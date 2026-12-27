@@ -232,6 +232,12 @@ export function createHarness() {
   }
 
   harness.menu = makeFakeMenu(harness)
+  harness.modelButton = {
+    attrs: {},
+    setAttribute(name, value) { this.attrs[name] = String(value) },
+    removeAttribute(name) { delete this.attrs[name] },
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null },
+  }
   return harness
 }
 
@@ -248,6 +254,12 @@ function makeFakeMenu(harness) {
     querySelector(selector) {
       if (selector.includes('data-provider-id')) return harness.modelButton
       return null
+    },
+    style: {
+      props: {},
+      setProperty(name, value) { this.props[name] = String(value) },
+      getPropertyValue(name) { return this.props[name] ?? '' },
+      removeProperty(name) { delete this.props[name] },
     },
   }
 }
