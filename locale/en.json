@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Reasoning slider",
-    "description": "Codex-style reasoning deck inside the model picker: the current model name stays centred, the reasoning level sits above a purple gradient pill slider, and the native reasoning-level row is replaced. The thumb drags freely and snaps to the nearest advertised stop on release; a dot for every level stays visible filled or unfilled, reaching the top plays a brief celebration, and agent teamwork becomes an inline switch. The model list is unchanged. Uses theme tokens for light and dark appearance.",
+    "description": "Codex-style reasoning deck inside the model picker: the current model name stays centred, the reasoning level sits above a slim, fully rounded pill slider, and the native reasoning-level row is replaced. The thumb drags freely and snaps to the nearest advertised stop on release; level dots sit inside the pill; the fill blends from the low-strength colour to the high-strength colour as strength rises; a switchable particle field covers the crossed part instead of its dots. Settings let you customize both colours and turn particles on or off. Hovering the inline agent-teamwork switch briefly shows a short hint in place of the model name. The model list is unchanged. Uses theme tokens for light and dark appearance.",
     "detail": "docs/DETAIL.md"
   }
 }

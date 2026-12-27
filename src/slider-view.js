@@ -43,6 +43,8 @@ export function createSliderPlugin(React, require, core) {
   } = core
 
   const ROOT = 'dsh-rs'
+  /** How long the settings page keeps its Saved confirmation visible. */
+  const SAVED_NOTE_MS = 1800
 
   /** Locale id from the host locale service, read defensively. */
   function activeLocale(ctx) {
@@ -858,9 +860,8 @@ export function createSliderPlugin(React, require, core) {
       const value = useMemo(() => normalizePrefs(state.value), [state.value])
       const [draft, setDraft] = useState({ low: value.lowColor, high: value.highColor })
       const [textError, setTextError] = useState(null)
-      // 'idle' | 'saving' | 'error' (a save failed) | 'saved' (a reset went through)
+      // 'idle' | 'saving' | 'error' (a save failed) | 'saved' (briefly, after success)
       const [saveNote, setSaveNote] = useState('idle')
-      const savedByReset = useRef(false)
       const mounted = useRef(true)
       useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
       useEffect(() => { void prefs.load() }, [])
@@ -873,11 +874,16 @@ export function createSliderPlugin(React, require, core) {
         if (state.saving === true) { setSaveNote('saving'); return }
         setSaveNote((current) => {
           if (current !== 'saving') return current
-          if (state.error) return 'error'
-          return savedByReset.current ? 'saved' : 'idle'
+          return state.error ? 'error' : 'saved'
         })
-        savedByReset.current = false
       }, [state.saving, state.error])
+      // A confirmation is shown for a moment after a successful save, then
+      // the status line clears itself.
+      useEffect(() => {
+        if (saveNote !== 'saved') return undefined
+        const timer = setTimeout(() => { if (mounted.current) setSaveNote('idle') }, SAVED_NOTE_MS)
+        return () => clearTimeout(timer)
+      }, [saveNote])
 
       // `field` is the short draft key ('low' | 'high'); the saved preference
       // key is its plural-suffixed form ('lowColor' | 'highColor').
@@ -885,14 +891,12 @@ export function createSliderPlugin(React, require, core) {
       const commitColor = (field, next) => {
         if (!isHexColor(next)) { setTextError(copy.colorInvalid); return }
         setTextError(null)
-        savedByReset.current = false
-        setSaveNote('idle')
         void prefs.save({ [prefKeyOf(field)]: next })
       }
       const onText = (field, text) => {
         setDraft(current => ({ ...current, [field]: text }))
         const normalized = String(text ?? '').trim()
-        if (isHexColor(normalized)) { setTextError(null); savedByReset.current = false; setSaveNote('idle'); void prefs.save({ [prefKeyOf(field)]: normalized.toLowerCase() }) }
+        if (isHexColor(normalized)) { setTextError(null); void prefs.save({ [prefKeyOf(field)]: normalized.toLowerCase() }) }
         else setTextError(copy.colorInvalid)
       }
       const onBlur = (field) => {
@@ -911,7 +915,7 @@ export function createSliderPlugin(React, require, core) {
           ? { kind: 'error', text: copy.saveFailed.replace('{message}', state.error) }
           : saveNote === 'saved' ? { kind: 'saved', text: copy.saved } : null
       const loading = state.status === 'loading' && state.saving !== true
-      const resetAll = () => { setTextError(null); savedByReset.current = true; void prefs.reset() }
+      const resetAll = () => { setTextError(null); void prefs.reset() }
 
       const colorRow = (field, label) => {
         const current = value[prefKeyOf(field)]
@@ -967,7 +971,7 @@ export function createSliderPlugin(React, require, core) {
                 id: ROOT + '-set-particles', type: 'button', role: 'switch', className: ROOT + '-switch',
                 'aria-checked': value.particles ? 'true' : 'false', 'aria-label': copy.particlesLabel,
                 'data-dsh-rs-prefs-particles': '', disabled: saveNote === 'saving',
-                onClick: () => { savedByReset.current = false; setSaveNote('idle'); void prefs.save({ particles: !value.particles }) },
+                onClick: () => { void prefs.save({ particles: !value.particles }) },
               }, h('span', { className: ROOT + '-switch-thumb', 'aria-hidden': 'true' })),
             ),
             h('p', { className: ROOT + '-set-hint', 'data-dsh-rs-particles-hint': '' }, value.particles ? copy.particlesHintOn : copy.particlesHintOff),

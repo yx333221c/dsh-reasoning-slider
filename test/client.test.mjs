@@ -1021,6 +1021,39 @@ test('restore defaults writes the default colours and particles on', async () =>
   } finally { restore(); h.unmount() }
 })
 
+test('the status line shows Saving while a write is in flight, Saved briefly on success, then clears itself', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    const pending = deferred()
+    let writes = 0
+    const client = startClient({
+      prefsWrite: async prefs => { writes += 1; return writes === 1 ? pending.promise : { ok: true, prefs } },
+    })
+    const render = () => client.render()
+    await h.settle(render)
+    assert.equal(settingsStatus().props['data-dsh-rs-settings-status'], 'idle')
+    prefSwitch().props.onClick()
+    await h.settle(render)
+    assert.equal(settingsStatus().props['data-dsh-rs-settings-status'], 'saving')
+    assert.ok(textIn(settingsStatus().children).includes('正在保存'))
+    assert.equal(prefSwitch().props.disabled, true, 'controls are held while saving')
+    assert.equal(resetButton().props.disabled, true)
+    assert.equal(track().props['data-dsh-rs-particles'], 'off', 'the deck already shows the optimistic value')
+    pending.resolve({ ok: true, prefs: { ...DEFAULT_PREFS, particles: false } })
+    await h.settle(render)
+    assert.equal(settingsStatus().props['data-dsh-rs-settings-status'], 'saved')
+    assert.ok(textIn(settingsStatus().children).includes('已保存'))
+    assert.equal(prefSwitch().props.disabled, false)
+    const noteTimer = timers.find(t => t.ms === 1800)
+    assert.notEqual(noteTimer, undefined, 'the Saved note clears after a short delay')
+    noteTimer.fn()
+    await h.settle(render)
+    assert.equal(settingsStatus().props['data-dsh-rs-settings-status'], 'idle')
+    assert.equal(textIn(settingsStatus().children), '')
+  } finally { restoreTimers(); restore(); h.unmount() }
+})
+
 test('a failed save reverts the setting to the last confirmed value and reports the error inline', async () => {
   const restore = h.useDocument()
   try {

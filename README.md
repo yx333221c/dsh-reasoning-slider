@@ -1,9 +1,9 @@
 # Reasoning slider
 
 A Codex-style reasoning deck **inside the DeepSeek Harness model picker**. Open
-the model picker as usual: the popup becomes a rounded dark panel with the
-current model name centred in the middle, the reasoning level above it, and a
-purple gradient pill slider below. Dragging the white thumb replaces the native
+the model picker as usual: the popup becomes a rounded panel with the current
+model name centred in the middle, the reasoning level above it, and a slim,
+fully rounded pill slider below. Dragging the white thumb replaces the native
 reasoning-level row, and agent teamwork is a direct switch at the bottom.
 
 - **The model list is unchanged.** The centred model name is the shipped model
@@ -20,33 +20,65 @@ reasoning-level row, and agent teamwork is a direct switch at the bottom.
   The slider drives DSH's own session model selection (`session.selectModel` /
   `subagents.selectModelByUser`), so the trigger caption and the next request
   use the chosen level.
+- **Slim pill, level dots inside it.** The track is a thin capsule (22 px high,
+  fully rounded ends) with a smaller 26 px plain white thumb — no `∞` mark; the
+  infinity glyph belonged to another product's "persistent" mode and is not
+  shown here. A dot for every offered level sits **inside the pill** on its
+  centre line. Crossed dots are lit; dots ahead of the fill are neutral grey.
+- **Colour follows strength.** The fill is a blue → violet gradient by default
+  (`#3b82f6` → `#8b5cf6`). The fill is revealed progressively as strength
+  rises and the level header takes the blended colour at the current strength,
+  so the bar and the heading visibly move from blue at the lowest level to
+  violet at the highest.
 - **Free drag, snap on release.** The thumb follows the pointer continuously
-  and is not pulled to a stop while moving. A dot for every offered level sits
-  in a lane under the pill, so all stops stay visible in both states: filled
-  (accent violet) once the coloured fill has reached them, unfilled (neutral
-  grey) before that. On release the thumb snaps to the nearest stop and saves
-  once; releasing on the stop where the drag began saves nothing. Arrow keys
-  step a stop, Home/End jump to the ends, PageUp/PageDown jump a third.
-- **Brief highest-level celebration.** Committing the highest stop (release or
-  keyboard) and having the Host accept it plays a short glow, sheen and sparkle
-  burst around the thumb, then the thumb keeps an `∞` mark. It never plays on
-  open, on a model that merely loads at its top level, or on failure, and it
-  honours `prefers-reduced-motion`.
-- **Agent teamwork as a switch.** The bottom row is a real `role="switch"`
-  inline; no detail pane. Turning it on saves immediately. Turning it off in a
-  conversation that already recorded a model selection closes the picker and
-  asks for confirmation first (same wording and warning as the native flow)
-  before calling `agentTeams.setEnabled`. Subagent sessions hide the switch, as
-  before. Failures leave the switch on the durable value and report through
-  the picker's toast or the dialog.
+  and is not pulled to a stop while moving. On release it snaps to the nearest
+  stop and saves once; releasing on the stop where the drag began saves
+  nothing. Arrow keys step a stop, Home/End jump to the ends, PageUp/PageDown
+  jump a third.
+- **Particle effect — on by default, switchable.** When on, the part of the
+  pill the slider has crossed shows a continuously twinkling field of dots and
+  four-point sparkles (17 dots + 4 sparkles) **instead of** the level dots in
+  that region: particles are present at rest, grow with the fill while you
+  drag, and cover the crossed dots; only the uncrossed dots ahead of the fill
+  remain visible. When off, there are no particles at all: only the strength
+  colours and one dot per level inside the pill. The effect is no longer tied
+  to releasing at the top; there is no one-shot celebration. Animation honours
+  `prefers-reduced-motion` (particles remain as static specks).
+- **Settings page: 「思考强度滑块」 / "Reasoning slider".** Open **Settings** and
+  pick the plugin's section in the left navigation (between Remote connection
+  and the footer). It offers:
+  - **Strength colours** — a native colour picker and a hex text field for the
+    **low-strength colour** and the **high-strength colour**, with a live
+    preview pill. Hex values are validated (`#rrggbb`); an invalid entry shows
+    an inline message and restores the saved colour on blur.
+  - **Particle effect** — a switch to show or hide the particle field, with a
+    short explanation that changes with the state.
+  - **Restore defaults** — back to blue → violet with particles on.
+
+  Changes apply immediately to an open deck and are saved for the current DSH
+  home (`reasoning-slider.json` under `DSH_HOME`, default `~/.dsh`). The
+  settings page shows "Saving…" while writing and "Saved" briefly on success.
+- **Agent teamwork as a switch, with a hover hint.** The bottom row is a real
+  `role="switch"` inline; no detail pane. While the pointer rests on the switch
+  (or it has keyboard focus), the centred model name is temporarily replaced
+  **in place** by the short hint `复杂任务表现更优，但 token 开销更高。`
+  (English: "Better on complex tasks, but uses more tokens."). Moving away or
+  blurring restores the model name; nothing shifts. The same text is the
+  switch's accessible description and tooltip. Turning teamwork on saves
+  immediately. Turning it off in a conversation that already recorded a model
+  selection closes the picker and asks for confirmation first (same wording
+  and warning as the native flow) before calling `agentTeams.setEnabled`.
+  Subagent sessions hide the switch, as before. Failures leave the switch on
+  the durable value and report through the picker's toast or the dialog.
 - **Session-scoped.** Changes apply to the session the picker belongs to. The
   next model request uses the new effort; a running step keeps the one it
   started with. A fresh session shows the deployment's saved default effort
   until you change it.
-- **Theme-aware.** Panel surfaces, text, borders and focus rings use
-  `--dsw-alias-*` tokens, so light and dark themes and the active language
-  (English / 中文) are followed. The purple pill uses the theme's static violet
-  palette because the alias set has no accent-purple token.
+- **Theme-aware.** Panel surfaces, text, borders, focus rings and the settings
+  page use `--dsw-alias-*` tokens, so light and dark themes and the active
+  language (English / 中文) are followed. The gradient endpoints are the user's
+  colours (or the blue/violet defaults) carried as CSS custom properties; all
+  other colours are token references.
 
 中文说明见 [README.zh.md](README.zh.md)。
 
@@ -54,7 +86,9 @@ reasoning-level row, and agent teamwork is a direct switch at the bottom.
 
 **Prerequisites:** DSH `0.3.0-rc.2` or a later `0.3.x` (`engines.dsh` is
 `^0.3.0-rc.2`). The plugin is plain ESM: there is no build step at install time and no runtime
-dependencies; the committed `client.js` is ready to serve.
+dependencies; the committed `client.js` is ready to serve. The Host half (`index.js`) needs the
+bundled web server for the settings route; on a DSH build without it the deck still works with the
+default appearance and the settings page reports that it could not save.
 
 ### With the DSH CLI
 
@@ -95,6 +129,13 @@ in the app and point it at the package, or edit the profile by hand:
    `pnpm install --dir "%USERPROFILE%\.dsh\profiles\desktop"`.
 4. Restart DSH Desktop.
 
+### Upgrading from 0.2
+
+Replace the installed package with `0.3.0` (or run the add command again with
+the new version) and restart DSH Desktop, then reload the window. The Host half
+now serves the preferences route; a window that has not been restarted after
+the upgrade still shows the new deck with the default appearance.
+
 ### Uninstall
 
 ```sh
@@ -103,30 +144,49 @@ dsh plugin --profile <name> remove @yx333221c/dsh-reasoning-slider
 
 Without the CLI, remove the dependency and the bundle entry from the profile's
 `package.json`, run `pnpm install` in the profile directory, and restart.
+Appearance preferences live in `reasoning-slider.json` under the DSH home and
+can be deleted; they are ignored when the plugin is not installed.
 
 ## Verify it is working
 
 Open any session and click the model chip at the bottom of the composer. The
 picker should show the reasoning level on top, the model name centred with a
-chevron, the purple pill slider with a dot per offered level under it, and the
-agent teamwork switch at the bottom. Drag the thumb slowly: it should move
-freely and snap to the nearest stop only when you let go; dots under the filled
-part are violet, the rest grey. Drag to the top and release: a brief sparkle
-and glow plays and the thumb shows `∞`. The trigger caption updates to the same
-level, and the next request uses it. Click the centred model name: the native
-model list opens unchanged.
+chevron, the slim pill slider with a small plain white thumb and no `∞`, and
+the agent teamwork switch at the bottom. By default the crossed part of the
+pill is filled with a blue → violet gradient and twinkling particles instead of
+dots, while dots ahead of the fill sit inside the pill. Drag the thumb slowly:
+it should move freely and snap to the nearest stop only when you let go; the
+heading colour shifts with the fill. Switch particles off in Settings →
+Reasoning slider: every stop now shows as a dot inside the pill, lit where the
+fill has passed and grey ahead of it. Change the two colours in the same
+section: the preview, the open deck and the deck after a reload use them.
+Hover the teamwork switch: the model name is replaced in place by the short
+hint and returns when the pointer leaves. The trigger caption updates to the
+same level, and the next request uses it. Click the centred model name: the
+native model list opens unchanged.
 
 ## Limitations
 
 - Only levels the selected model advertises are offered; there is no arbitrary
   effort or numeric token budget (DSH exposes categorical effort ids).
 - A model without reasoning metadata shows a disabled placeholder.
+- A single-level model shows a disabled pill with its one dot and no
+  particles (nothing can be crossed).
 - Changes apply to the next model request; a running step is not interrupted.
 - Addressed (non-continuable) subagents are read-only.
+- Appearance preferences are global to the DSH home, not per profile or per
+  session; the reasoning level itself remains per session.
+- The colour values are plain sRGB hex (`#rrggbb`); the gradient blends
+  linearly between the two chosen endpoints. The level header uses the colour
+  blended at the current strength; an explicit selection is shown at full
+  strength, a not-yet-explicit default slightly muted.
 - The deck styles itself inside the shipped picker's DOM (hiding the native
-  effort row and the shipped teamwork summary while open). A future DSH
-  release that changes those internals may need a matching update; the model
-  list and trigger are not replaced.
+  effort row and the shipped teamwork summary while open) and draws the hover
+  hint as a pseudo-element on the shipped model row. A future DSH release that
+  changes those internals may need a matching update; the model list and
+  trigger are not replaced.
+- Saving preferences requires the Host route; if it is unreachable the deck
+  still works with the defaults and the settings page shows the error inline.
 
 More detail: [docs/DETAIL.md](docs/DETAIL.md).
 
