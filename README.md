@@ -36,21 +36,33 @@ reasoning-level row, and agent teamwork is a direct switch at the bottom.
   nothing. Arrow keys step a stop, Home/End jump to the ends, PageUp/PageDown
   jump a third.
 - **Particle effect — on by default, switchable.** When on, the part of the
-  pill the slider has crossed shows a continuously twinkling field of dots and
-  four-point sparkles (17 dots + 4 sparkles) **instead of** the level dots in
-  that region: particles are present at rest, grow with the fill while you
-  drag, and cover the crossed dots; only the uncrossed dots ahead of the fill
-  remain visible. When off, there are no particles at all: only the strength
-  colours and one dot per level inside the pill. The effect is no longer tied
-  to releasing at the top; there is no one-shot celebration. Animation honours
+  pill the slider has crossed shows a field of **drifting**, twinkling dots
+  and four-point sparkles (17 dots + 4 sparkles) **instead of** the level dots
+  in that region. The particles are not fixed: each one slowly floats back and
+  forth along its own path (different direction, distance and period; the
+  sparkles also spin a full turn) while fading in and out, clipped to the
+  crossed part of the pill. They are present at rest, grow with the fill while
+  you drag, and cover the crossed dots; only the uncrossed dots ahead of the
+  fill remain visible. When off, there are no particles at all: only the
+  strength colours and one dot per level inside the pill. The effect is no
+  longer tied to releasing at the top; there is no one-shot celebration. The
+  motion is pure CSS animation (no timers) and honours
   `prefers-reduced-motion` (particles remain as static specks).
 - **Settings page: 「思考强度滑块」 / "Reasoning slider".** Open **Settings** and
   pick the plugin's section in the left navigation (between Remote connection
   and the footer). It offers:
   - **Strength colours** — a native colour picker and a hex text field for the
     **low-strength colour** and the **high-strength colour**, with a live
-    preview pill. Hex values are validated (`#rrggbb`); an invalid entry shows
-    an inline message and restores the saved colour on blur.
+    preview pill that is itself a **draggable mini slider**: grab its white
+    thumb and drag it (or focus it and use ←/→, PageUp/PageDown, Home/End) to
+    try the gradient, particles and dots at any strength from 0 % to 100 %.
+    The preview shows the current colours and the particle switch's state
+    (moving particles when on, in-pill dots when off) and displays the
+    strength colour and percentage for the position you drag to. It is only a
+    preview: moving it changes no preference and never changes the model's
+    reasoning level; its position is kept while the settings page stays open.
+    Hex values are validated (`#rrggbb`); an invalid entry shows an inline
+    message and restores the saved colour on blur.
   - **Particle effect** — a switch to show or hide the particle field, with a
     short explanation that changes with the state.
   - **Restore defaults** — back to blue → violet with particles on.
@@ -129,12 +141,15 @@ in the app and point it at the package, or edit the profile by hand:
    `pnpm install --dir "%USERPROFILE%\.dsh\profiles\desktop"`.
 4. Restart DSH Desktop.
 
-### Upgrading from 0.2
+### Upgrading
 
-Replace the installed package with `0.3.0` (or run the add command again with
-the new version) and restart DSH Desktop, then reload the window. The Host half
-now serves the preferences route; a window that has not been restarted after
-the upgrade still shows the new deck with the default appearance.
+Replace the installed package with the new version (or run the add command
+again with the new version) and reload the window; restart DSH Desktop if the
+Host half changed. Upgrading from 0.2 to 0.3 added the Host preferences route
+(restart once if the settings page reports that it cannot save). The 0.3.1
+tweak only changes the browser half: moving particles and a draggable settings
+preview; preferences, the settings route and the reasoning-level behaviour are
+unchanged, so reloading the window is enough.
 
 ### Uninstall
 
@@ -152,14 +167,18 @@ can be deleted; they are ignored when the plugin is not installed.
 Open any session and click the model chip at the bottom of the composer. The
 picker should show the reasoning level on top, the model name centred with a
 chevron, the slim pill slider with a small plain white thumb and no `∞`, and
-the agent teamwork switch at the bottom. By default the crossed part of the
-pill is filled with a blue → violet gradient and twinkling particles instead of
-dots, while dots ahead of the fill sit inside the pill. Drag the thumb slowly:
+  the agent teamwork switch at the bottom. By default the crossed part of the
+  pill is filled with a blue → violet gradient and particles that drift and
+  twinkle instead of dots, while dots ahead of the fill sit inside the pill.
+  Drag the thumb slowly:
 it should move freely and snap to the nearest stop only when you let go; the
 heading colour shifts with the fill. Switch particles off in Settings →
 Reasoning slider: every stop now shows as a dot inside the pill, lit where the
-fill has passed and grey ahead of it. Change the two colours in the same
-section: the preview, the open deck and the deck after a reload use them.
+  fill has passed and grey ahead of it. Change the two colours in the same
+  section: the preview, the open deck and the deck after a reload use them.
+  Drag the preview's own white thumb: the fill follows it, the readout shows
+  the percentage and blended colour, and the deck's reasoning level stays
+  untouched.
 Hover the teamwork switch: the model name is replaced in place by the short
 hint and returns when the pointer leaves. The trigger caption updates to the
 same level, and the next request uses it. Click the centred model name: the

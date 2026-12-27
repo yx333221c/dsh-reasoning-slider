@@ -1,6 +1,6 @@
 {
   "name": "@yx333221c/dsh-reasoning-slider",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Codex-style reasoning deck inside the DSH model picker: a slim free-drag pill slider with strength-driven gradient colours, level dots inside the pill, a switchable particle effect, a hover hint on the inline agent-teamwork switch, and a settings page for colours and particles.",
   "keywords": [

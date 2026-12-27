@@ -15,6 +15,12 @@ replaces the dots there), and a short hover hint on the teamwork switch that is
 drawn over the model name. The one-shot top-level celebration is removed. The
 0.1 and 0.2 behaviour is summarised at the end for upgraders.
 
+Version 0.3.1 is a small polish of 0.3: the particles are no longer fixed —
+each drifts along its own slow path and twinkles, sparkles spin — and the
+settings page's preview pill is now a draggable mini slider that tries the
+gradient, particles and dots at any strength. Only the browser half changed;
+preferences, the Host route and the reasoning-level behaviour are the same.
+
 ## What you see
 
 Open the model picker (click the model chip at the bottom of the composer):
@@ -106,9 +112,30 @@ Open the model picker (click the model chip at the bottom of the composer):
   px), placed across the whole pill width at varied heights. They are always
   present for a usable track: at rest they fill the crossed part, and while
   dragging the fill's clip edge reveals more or fewer of them continuously.
-  Each twinkles with its own duration (1.6–2.8 s) and delay via the
-  `dsh-rs-twinkle` keyframes (opacity and scale). They are `aria-hidden` and
-  pointer-transparent. Because they sit in the crossed part, **the crossed
+- **The particles move (0.3.1).** Each particle carries its own motion
+  parameters as inline custom properties on its element:
+  `--dsh-rs-p-dx` / `--dsh-rs-p-dy` (drift distance in px; horizontal
+  13–25 px, vertical 1.7–3.1 px, directions mixed, and the outermost particles
+  drift inward so they stay inside the pill), `--dsh-rs-p-dur` (drift period,
+  2.9–6.05 s, unique per particle), `--dsh-rs-p-delay` (a distinct **negative**
+  delay per particle, −0.2 s to −5.8 s, so the field is already mid-motion on
+  first paint and the particles never move in unison) and `--dsh-rs-p-rot`
+  (360° for sparkles, 0° for dots). Two independent CSS animations run on each
+  element, both `infinite alternate` so every particle floats out along its
+  path and back:
+  - `${ROOT}-drift` on dots: `translate3d(0,0,0)` → `translate3d(dx, dy, 0)`
+    over `--dsh-rs-p-dur` with a symmetric ease (`cubic-bezier(0.45, 0.05,
+    0.55, 0.95)`), giving a gentle slow-in/slow-out float;
+  - `${ROOT}-drift-spin` on sparkles: the same translation plus
+    `rotate(0deg)` → `rotate(360deg)`, so the stars also turn as they drift;
+  - `${ROOT}-twinkle` on every particle: opacity from `--dsh-rs-p-o` to 30 %
+    of it, with a period of `calc(var(--dsh-rs-p-dur) * 0.42)` (about
+    1.2–2.5 s), so the twinkle is faster than the drift and its own alternation
+    makes particles fade in and out rather than pulse in sync.
+  The motion is pure CSS: no JavaScript timer, no requestAnimationFrame and no
+  state update drives it, so it keeps running at rest, during a pointer drag,
+  after release and while the picker stays open. Particles are `aria-hidden`
+  and pointer-transparent. Because they sit in the crossed part, **the crossed
   dots are not rendered at all in this mode**: the particles replace them.
   Only dots ahead of the fill (fraction > current fraction) are drawn, as
   grey in-pill markers. A single-stop (disabled) track never shows particles.
@@ -117,9 +144,10 @@ Open the model picker (click the model chip at the bottom of the composer):
   the pill, lit once the fill has reached it and neutral grey before.
 - The effect is independent of release: there is no burst, no celebration
   counter, no timer and no top-level special case. Under
-  `prefers-reduced-motion: reduce` the twinkle animation is disabled (static
-  specks remain) and the thumb/fill/colour transitions are removed.
-
+  `prefers-reduced-motion: reduce` both particle animations are disabled with
+  `animation: none` (the specks stay visible where they are, at their base
+  positions with full opacity) and the thumb/fill/colour/preview transitions
+  are removed.
 ### Interaction
 
 | Input | Behaviour |
@@ -232,8 +260,31 @@ The section is a single column following the shipped settings look (title
   typing is not fought). A valid hex in either control saves at once
   (normalized to lower case); an invalid draft sets `aria-invalid`, shows the
   inline error `请输入 6 位十六进制颜色，例如 #3b82f6。` and saves nothing;
-  blur restores the saved colour. A live preview pill (gradient at 62 %) sits
-  under the rows and follows the saved colours immediately.
+  blur restores the saved colour.
+- **Draggable preview (0.3.1).** Under the colour rows sits a working mini
+  slider (`PreviewTrack`, `role="slider"`, `aria-valuemin=0`,
+  `aria-valuemax=100`, `aria-valuenow` = percentage, localized
+  `aria-valuetext`, `aria-label` 「试一试强度渐变」 / "Try the strength
+  gradient", title hint). It has the deck's geometry: the same 13 px
+  inset/thumb radius tokens on the element (`.dsh-rs-set-preview {
+  --dsh-rs-inset: 13px; --dsh-rs-thumb-r: 13px }`), a 30 px tall grab area for
+  a 26 px white thumb, `touch-action: none`, pointer capture, and a visible
+  focus ring in the current strength colour. Its position is local component
+  state (`previewAt`, initial 0.62), not a preference: dragging, keyboard
+  (←/→ or ↑/↓ step 10 %, PageUp/PageDown 25 %, Home/End the ends) or clicking
+  only moves the preview. It never calls `prefs.save`, never changes the model
+  selection and is not persisted; it is kept while the settings page stays
+  mounted (it survives unrelated preference changes and a reset of colours)
+  and returns to the default when the page is reopened.
+  The preview mirrors the deck at any strength: the fill is the rounded clip
+  whose width is `pointLeft(fraction) + thumb radius`, revealing the fixed
+  low → high gradient spanning the pill; it shows 21 particles with the same
+  drift/twinkle/spin animations (in the crossed part only, replacing the
+  crossed dots) when the particle switch is on, and five in-pill dots (lit up
+  to the thumb, grey ahead) when it is off; the thumb is plain white. A
+  readout to its right shows the percentage in the strength colour blended at
+  the preview position, and a short hint below explains that it is only a
+  try-out. It uses the same pointer path as the deck, so touch works too.
 - **Particle effect** card: a `role="switch"` button bound to
   `prefs.particles`; the explanatory paragraph switches between the on text
   (particles cover the crossed part's dots; uncrossed dots stay) and the off
@@ -438,7 +489,7 @@ user's colours at runtime.
 
 ## Verification
 
-- `node --test` from the package directory: **70 tests** across `core.test.mjs`
+- `node --test` from the package directory: **74 tests** across `core.test.mjs`
   (pure logic: effort sorting, ladder, pointer/keyboard maths, selection
   validation, `isHexColor` / `mixColor` / `normalizePrefs` / `mergePrefs` /
   `strengthColor`, bilingual copy parity and the short hint wording, locale
@@ -461,7 +512,15 @@ user's colours at runtime.
   root-pane keyboard focus order; unmount safety; settings page controls,
   colour picker and hex input saving, invalid hex rejection and blur restore,
   particle switch saving and deck update, restore defaults, Saving → Saved →
-  cleared status, failed-save revert and inline error), and `host.test.mjs`
+  cleared status, failed-save revert and inline error; for 0.3.1 also: every
+  particle carries a non-zero drift distance, sparkles a spin, and all have
+  distinct negative delays; the drift/spin/twinkle animations and the preview
+  geometry tokens are present in the stylesheet; the preview is a real slider
+  that follows a pointer drag and the keyboard continuously, shows moving
+  particles when on and five in-pill dots when off, recolours with custom
+  colours, keeps its local position across preference changes and reset, and
+  never saves a preference, re-reads, or changes the deck or model
+  selection; no JavaScript timers drive the motion), and `host.test.mjs`
   (route registration contract `exact` / path / `auth: 'required'` / disposal
   shape, no-web-server tolerance, `DSH_HOME` path resolution, GET defaults,
   PUT persistence to a temp directory, partial merge, fresh-handler read-back,
@@ -545,6 +604,44 @@ LLM adapter named `fixture` advertised four synthetic models and echoed the
 | Unsupported and single-level models | `Fixture plain`: `unsupported`, header `—`, placeholder; `Fixture single level`: one dot, disabled track, live-region note |
 | The choice reaches the model request | The fixture stream log recorded `{"model":"three-level","reasoningEffort":"xhigh","purpose":null}` and the reply echoed it |
 | Light and dark palettes | Emulated light and restored dark; screenshots in both |
+
+### Real host (v0.3.1)
+
+Verified against DSH `0.3.0-rc.2` on Windows with the bundled `dsh web` host
+against a throwaway `DSH_HOME` whose scratch profile links the package
+directory and the same disposable `fixture` adapter (three-level, five-level,
+single-level and plain synthetic models). The page was driven with real Chrome
+DevTools mouse and keyboard events in headless Chrome 159.
+
+| Claim | How it was checked |
+|---|---|
+| Particles move at rest | With the deck open at High on the three-level model (particles on), 21 particle elements were present (17 `dot`, 4 `star`). Their bounding-box centres were sampled at three moments about 0.75 s apart: **all 21 changed position between every pair of samples** (per-particle movement of roughly 1–7 px per 0.75 s, e.g. particle #0 moved −2.32 px then −7.49 px horizontally). Computed `transform` of particle #0 went `matrix(1,0,0,1, 20.21, 3.09)` → `matrix(1,0,0,1, 17.88, 2.73)` → `matrix(1,0,0,1, 10.39, 1.59)`; its computed opacity changed `0.817 → 0.290 → 0.680`. **All 21 opacities changed** between samples. Computed animation on dots was `dsh-rs-drift, dsh-rs-twinkle` with per-particle durations from 2.90 s to 6.05 s and negative delays; on sparkles `dsh-rs-drift-spin, dsh-rs-twinkle`. Direction `alternate`, iteration `infinite`. Two screenshots 1.3 s apart show different particle positions and sparkle orientations |
+| Motion continues while dragging and after release | Real-pointer drag from High to fraction 0.85 (thumb held at x=1098.27 px): particle #0's transform kept changing between two samples 0.52 s apart (`19.17 px → 15.42 px`), animation play-state `running`, 21 particles inside the fill, only the uncrossed top dot visible, strength `#7f62f6`. Released at 0.85 it snapped to Extra high (fraction 1, strength `#8b5cf6`, zero dots, 21 particles still inside the full pill); at rest there particle #0 moved `0.94 px → 0.16 px` between samples. Dragged back down to fraction 0.05: thumb at x=888.67, fill 39.09 px, strength `#3f80f6`, the two crossed dots replaced by particles; released → Light at fraction 0 (fill 26 px, strength `#3b82f6`), particles still animating (`3.27 px → 18.46 px` on a low particle), trigger caption `推理等级 Light`. The thumb stayed a plain white circle with no text at every stop |
+| Reduced motion | Emulated `prefers-reduced-motion: reduce`: `animation-name: none` and `transform: none` on particles in both the deck and the preview while the 21 particles stayed visible as static specks; restored, animations resumed |
+| The preview is draggable | In Settings → 思考强度滑块 the preview element had `role="slider"`, `tabIndex=0`, `aria-label="试一试强度渐变"`, `aria-valuemin=0`, `aria-valuemax=100`, `aria-valuenow=62`, `aria-valuetext="强度 62%"`, bounding box x=589, y=357, 240×30 px. At rest the thumb centre was at x=734.67 (= 589 + 13 + 214 × 0.62), the fill 158.67 px wide (= 132.68 + 26), strength `#6d6af6`, readout `62%`, 21 moving particles in the crossed part and two grey dots ahead. A real mouse drag pressed at 62 % and moved to 20 % → fraction 0.2, `aria-valuenow=20`, thumb centre 644.8, fill 68.8 px, strength `#4b7af6`, readout `20%`, `data-dsh-rs-preview-dragging="true"`, four dots remaining; to 80 % → thumb centre 773.19, fill 197.19 px, strength `#7b64f6`, readout `80%`, one dot; beyond the right end → clamped to 1.0, `aria-valuenow=100`, thumb centre 816, fill 240 px, strength `#8b5cf6`, readout `100%`, no dots. After release the thumb stayed at 100 % and the dragged style cleared. With keyboard focus on the preview, real keys: ArrowLeft → 90 % (`#8360f6`), Home → 0 % (`#3b82f6`, four uncrossed dots), End → 100 % (`#8b5cf6`) |
+| The preview never changes settings or the model | `GET /reasoning-slider/api/prefs` before the drag, after the pointer drag and after the keyboard presses returned the identical defaults `{lowColor:#3b82f6, highColor:#8b5cf6, particles:true}`; the preview is local state only. With the particle switch turned off (real click) the preview showed zero particle elements and five dots in its pill (all lit at 100 %); turning it on again restored 21 moving particles and replaced the crossed dots; the preview position stayed where it was left. Dragging the preview during a drag produced running animations (`transform` 0.55 px → 2.75 px over 0.42 s). After typing custom colours `#ff5500` / `#00c896` the preview at 72 % showed strength `#47a86c`, readout `72%`, gradient `rgb(255,85,0) → rgb(0,200,150)` and 21 particles; 「恢复默认」 reset colours and particles to defaults while the preview thumb stayed at 72 % |
+| Light palette and preview | Emulated `prefers-color-scheme: light`: settings dialog white (`rgb(255,255,255)`), preview rail grey, blue → violet gradient and particles visible, readout and thumb legible; screenshots in dark and light. Restored dark |
+
+Observed during the live run and fixed before release:
+
+- The preview's thumb and fill were first positioned against
+  `--dsh-rs-inset` / `--dsh-rs-thumb-r`, which existed only on the deck's
+  track element, so in the settings preview the custom-property lookups were
+  invalid and the thumb/fill collapsed to the left edge. The preview root now
+  declares both tokens itself; thumb centre, fill width and pointer mapping
+  match the computed positions above.
+- The first design showed preview particles only while the thumb was being
+  dragged. It now mirrors the deck at rest too (moving particles when the
+  effect is on, dots when off), which is what makes the preview useful for
+  judging colours and the particle effect before returning to the picker.
+- Backticks inside a CSS template-string comment and an apostrophe in an
+  English copy string broke the generated bundle; both were caught by the
+  syntax check/tests and corrected.
+
+Not verified live for 0.3.1: touch dragging on a physical device (the preview
+and the deck share the same pointer-event path), the English locale in the
+real browser (covered by the unit harness), and a real provider account (the
+fixture adapter stands in). The real desktop session was not modified.
 
 ### Installed desktop confirmation
 

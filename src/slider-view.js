@@ -162,35 +162,173 @@ export function createSliderPlugin(React, require, core) {
   function pointLeft(fraction) {
     return 'calc(var(--dsh-rs-inset) + (100% - 2 * var(--dsh-rs-inset)) * ' + Number(fraction.toFixed(4)) + ')'
   }
-
   /**
    * Deterministic particle field. Positions are percentages along the whole
-   * pill; the fill clips them to the crossed part. Dots and four-point
-   * sparkles of different sizes and twinkle speeds.
+   * pill; the fill clips them to the crossed part. Each particle is a dot or
+   * four-point sparkle with its own twinkle period and phase, and its own
+   * slow drift: over one cycle it travels from its base position to the base
+   * offset by (dx, dy) as a percentage of the pill, while the sparkles also
+   * spin a full turn. Motion is CSS-only (see the keyframes below), so it
+   * keeps running at rest, during a drag and while the picker is open.
+   * `delay` values are negative so the field starts already in motion.
    */
   const PARTICLES = Object.freeze([
-    { x: 5.5, y: 38, size: 3, shape: 'dot', o: 0.95, dur: 2.1, delay: 0.0 },
-    { x: 10, y: 64, size: 2, shape: 'dot', o: 0.7, dur: 1.7, delay: 0.4 },
-    { x: 15, y: 28, size: 2.5, shape: 'dot', o: 0.85, dur: 2.6, delay: 0.9 },
-    { x: 20.5, y: 70, size: 7, shape: 'star', o: 0.95, dur: 2.2, delay: 0.2 },
-    { x: 25, y: 44, size: 2, shape: 'dot', o: 0.65, dur: 1.9, delay: 1.1 },
-    { x: 30, y: 62, size: 3.5, shape: 'dot', o: 1, dur: 2.8, delay: 0.5 },
-    { x: 35.5, y: 34, size: 2.5, shape: 'dot', o: 0.8, dur: 1.6, delay: 0.8 },
-    { x: 40, y: 68, size: 2, shape: 'dot', o: 0.7, dur: 2.3, delay: 1.4 },
-    { x: 45, y: 40, size: 8, shape: 'star', o: 0.9, dur: 2.5, delay: 0.1 },
-    { x: 49.5, y: 60, size: 3, shape: 'dot', o: 0.9, dur: 1.8, delay: 0.7 },
-    { x: 54, y: 30, size: 2, shape: 'dot', o: 0.75, dur: 2.4, delay: 1.2 },
-    { x: 58.5, y: 72, size: 2.5, shape: 'dot', o: 0.85, dur: 2.0, delay: 0.3 },
-    { x: 63, y: 46, size: 3.5, shape: 'dot', o: 0.95, dur: 2.7, delay: 1.0 },
-    { x: 67.5, y: 66, size: 6.5, shape: 'star', o: 0.9, dur: 2.1, delay: 0.6 },
-    { x: 72, y: 34, size: 2.5, shape: 'dot', o: 0.8, dur: 1.7, delay: 1.5 },
-    { x: 76.5, y: 58, size: 3, shape: 'dot', o: 0.9, dur: 2.6, delay: 0.2 },
-    { x: 81, y: 40, size: 2, shape: 'dot', o: 0.7, dur: 2.2, delay: 0.9 },
-    { x: 85.5, y: 70, size: 2.5, shape: 'dot', o: 0.8, dur: 1.9, delay: 0.4 },
-    { x: 90, y: 32, size: 7.5, shape: 'star', o: 0.95, dur: 2.4, delay: 1.3 },
-    { x: 94, y: 60, size: 3, shape: 'dot', o: 0.9, dur: 2.0, delay: 0.7 },
-    { x: 97.5, y: 44, size: 2, shape: 'dot', o: 0.7, dur: 1.8, delay: 1.1 },
+    { x: 5.5, y: 38, size: 3, shape: 'dot', o: 0.95, dur: 2.90, delay: -1.13, dx: 20.3, dy: 3.1, rot: 0 },
+    { x: 10, y: 64, size: 2, shape: 'dot', o: 0.7, dur: 4.37, delay: -4.54, dx: 20.7, dy: -1.7, rot: 0 },
+    { x: 15, y: 28, size: 2.5, shape: 'dot', o: 0.85, dur: 3.53, delay: -2.06, dx: -25.3, dy: -3.0, rot: 0 },
+    { x: 20.5, y: 70, size: 7, shape: 'star', o: 0.95, dur: 5.50, delay: -5.47, dx: 13.2, dy: 2.5, rot: 360 },
+    { x: 25, y: 44, size: 2, shape: 'dot', o: 0.65, dur: 4.16, delay: -2.99, dx: -25.2, dy: 2.6, rot: 0 },
+    { x: 30, y: 62, size: 3.5, shape: 'dot', o: 1, dur: 3.32, delay: -0.51, dx: -21.1, dy: -3.0, rot: 0 },
+    { x: 35.5, y: 34, size: 2.5, shape: 'dot', o: 0.8, dur: 4.79, delay: -3.92, dx: 19.9, dy: -1.8, rot: 0 },
+    { x: 40, y: 68, size: 2, shape: 'dot', o: 0.7, dur: 3.95, delay: -1.44, dx: -25.6, dy: 3.1, rot: 0 },
+    { x: 45, y: 40, size: 8, shape: 'star', o: 0.9, dur: 3.61, delay: -4.85, dx: -14.2, dy: 2.2, rot: 360 },
+    { x: 49.5, y: 60, size: 3, shape: 'dot', o: 0.9, dur: 4.58, delay: -2.37, dx: 24.8, dy: -2.8, rot: 0 },
+    { x: 54, y: 30, size: 2, shape: 'dot', o: 0.75, dur: 3.74, delay: -5.78, dx: -21.8, dy: 2.8, rot: 0 },
+    { x: 58.5, y: 72, size: 2.5, shape: 'dot', o: 0.85, dur: 2.90, delay: -3.30, dx: 19.1, dy: 2.1, rot: 0 },
+    { x: 63, y: 46, size: 3.5, shape: 'dot', o: 0.95, dur: 4.37, delay: -0.82, dx: 25.8, dy: -3.1, rot: 0 },
+    { x: 67.5, y: 66, size: 6.5, shape: 'star', o: 0.9, dur: 4.03, delay: -4.23, dx: -15.1, dy: -1.9, rot: 360 },
+    { x: 72, y: 34, size: 2.5, shape: 'dot', o: 0.8, dur: 5.00, delay: -1.75, dx: 24.4, dy: 3.0, rot: 0 },
+    { x: 76.5, y: 58, size: 3, shape: 'dot', o: 0.9, dur: 4.16, delay: -5.16, dx: -22.5, dy: 2.6, rot: 0 },
+    { x: 81, y: 40, size: 2, shape: 'dot', o: 0.7, dur: 3.32, delay: -2.68, dx: -18.2, dy: -2.4, rot: 0 },
+    { x: 85.5, y: 70, size: 2.5, shape: 'dot', o: 0.8, dur: 4.79, delay: -0.20, dx: -25.9, dy: -3.0, rot: 0 },
+    { x: 90, y: 32, size: 7.5, shape: 'star', o: 0.95, dur: 4.45, delay: -3.61, dx: -16.1, dy: 1.7, rot: 360 },
+    { x: 94, y: 60, size: 3, shape: 'dot', o: 0.9, dur: 3.11, delay: -1.13, dx: -23.9, dy: 3.1, rot: 0 },
+    { x: 97.5, y: 44, size: 2, shape: 'dot', o: 0.7, dur: 4.58, delay: -4.54, dx: -23.1, dy: -2.3, rot: 0 },
   ])
+
+  /**
+   * The settings page's preview pill. It is a real mini slider with five
+   * evenly spaced demo stops and no persistence: dragging (or using the
+   * keyboard on) it lets the user try the strength gradient and the particle
+   * field at any strength, with the current colours and particle setting.
+   * It mirrors the deck at any strength: the fill reveals the fixed gradient,
+   * the moving particle field covers the crossed part when the effect is on
+   * (so it is visible at rest too, just like the deck), and the dots inside
+   * the pill show when it is off. The thumb position is only local UI state.
+   */
+  const PREVIEW_STOPS = 5
+
+  function PreviewTrack({ fraction, onChange, low, high, particles, copy }) {
+    const drag = useRef(null)
+    const trackRef = useRef(null)
+    // `dragging` is component state (not only a ref) so that pointerup, which
+    // does not change `fraction`, still re-renders the dragged style.
+    const [dragging, setDragging] = useState(false)
+    const live = particles === true
+    const strength = strengthColor({ lowColor: low, highColor: high }, fraction)
+    const fractionAt = (clientX) => {
+      const el = trackRef.current
+      if (el === null || el === undefined || typeof el.getBoundingClientRect !== 'function') return fraction
+      const rect = el.getBoundingClientRect()
+      // Same geometry as the deck: the thumb radius is the inset.
+      const inset = rect.width <= 0 ? 0 : Math.min(rect.width / 2, 13)
+      const usable = Math.max(1, rect.width - inset * 2)
+      const raw = (clientX - rect.left - inset) / usable
+      return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : fraction
+    }
+    const onPointerDown = (event) => {
+      if (event.button !== undefined && event.button !== 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      try { event.currentTarget.focus?.({ preventScroll: true }) } catch {}
+      const next = fractionAt(event.clientX)
+      drag.current = { pointerId: event.pointerId, fraction: next }
+      try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch {}
+      setDragging(true)
+      onChange(next)
+    }
+    const onPointerMove = (event) => {
+      if (drag.current === null || drag.current.pointerId !== event.pointerId) return
+      const next = fractionAt(event.clientX)
+      drag.current.fraction = next
+      onChange(next)
+    }
+    const finishDrag = (event) => {
+      if (drag.current === null || drag.current.pointerId !== event.pointerId) return
+      drag.current = null
+      try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch {}
+      setDragging(false)
+    }
+    const onKeyDown = (event) => {
+      let next = fraction
+      switch (event.key) {
+        case 'ArrowRight': case 'ArrowUp': case 'Right': case 'Up': next = Math.min(1, fraction + 0.1); break
+        case 'ArrowLeft': case 'ArrowDown': case 'Left': case 'Down': next = Math.max(0, fraction - 0.1); break
+        case 'PageUp': next = Math.min(1, fraction + 0.25); break
+        case 'PageDown': next = Math.max(0, fraction - 0.25); break
+        case 'Home': next = 0; break
+        case 'End': next = 1; break
+        default: return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      onChange(next)
+    }
+    return h('div', {
+      ref: trackRef,
+      className: ROOT + '-set-preview' + (dragging ? ' is-dragging' : ''),
+      role: 'slider',
+      tabIndex: 0,
+      'aria-label': copy.previewAria,
+      'aria-orientation': 'horizontal',
+      'aria-valuemin': 0,
+      'aria-valuemax': 100,
+      'aria-valuenow': Math.round(fraction * 100),
+      'aria-valuetext': copy.previewValue(Math.round(fraction * 100)),
+      title: copy.previewHint,
+      'data-dsh-rs-preview': '',
+      'data-dsh-rs-preview-fraction': Number(fraction.toFixed(3)),
+      'data-dsh-rs-preview-dragging': dragging ? 'true' : undefined,
+      style: { '--dsh-rs-low': low, '--dsh-rs-high': high, '--dsh-rs-strength': strength },
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: finishDrag,
+      onPointerCancel: finishDrag,
+      onKeyDown,
+      onMouseDown: (event) => { event.preventDefault(); event.stopPropagation() },
+    },
+      h('span', { className: ROOT + '-set-preview-rail', 'aria-hidden': 'true' }),
+      h('span', {
+        className: ROOT + '-set-preview-fill',
+        'aria-hidden': 'true',
+        style: { width: 'calc(' + pointLeft(fraction) + ' + var(--dsh-rs-thumb-r, 13px))' },
+      },
+        h('span', { className: ROOT + '-set-preview-gradient', 'aria-hidden': 'true' }),
+        live
+          ? h('span', { className: ROOT + '-particles', 'aria-hidden': 'true', 'data-dsh-rs-preview-particles-field': '' },
+              PARTICLES.map((p, i) => h('span', {
+                key: i,
+                className: ROOT + '-particle',
+                'data-dsh-rs-preview-particle': p.shape,
+                style: {
+                  left: p.x + '%', top: p.y + '%',
+                  '--dsh-rs-p-size': p.size + 'px',
+                  '--dsh-rs-p-o': String(p.o),
+                  '--dsh-rs-p-dur': p.dur + 's',
+                  '--dsh-rs-p-delay': p.delay + 's',
+                  '--dsh-rs-p-dx': p.dx + 'px',
+                  '--dsh-rs-p-dy': p.dy + 'px',
+                  '--dsh-rs-p-rot': p.rot + 'deg',
+                },
+              })))
+          : null,
+      ),
+      h('span', { className: ROOT + '-ticks', 'aria-hidden': 'true' },
+        Array.from({ length: PREVIEW_STOPS }, (_, i) => {
+          const position = fractionOfIndex(i, PREVIEW_STOPS)
+          const lit = position <= fraction + 1e-6
+          if (live && lit) return null
+          return h('span', {
+            key: i,
+            className: ROOT + '-tick' + (lit ? ' ' + ROOT + '-tick-on' : ''),
+            'data-dsh-rs-preview-dot': '',
+            'data-dsh-rs-preview-dot-on': lit ? 'true' : 'false',
+            style: { left: pointLeft(position) },
+          })
+        })),
+      h('span', { className: ROOT + '-set-preview-thumb', 'aria-hidden': 'true', style: { left: pointLeft(fraction) } }),
+    )
+  }
 
   /**
    * The slim pill track: a neutral rail, a strength-coloured gradient fill, a
@@ -315,6 +453,9 @@ export function createSliderPlugin(React, require, core) {
                   '--dsh-rs-p-o': String(p.o),
                   '--dsh-rs-p-dur': p.dur + 's',
                   '--dsh-rs-p-delay': p.delay + 's',
+                  '--dsh-rs-p-dx': p.dx + 'px',
+                  '--dsh-rs-p-dy': p.dy + 'px',
+                  '--dsh-rs-p-rot': p.rot + 'deg',
                 },
               })))
           : null,
@@ -860,6 +1001,9 @@ export function createSliderPlugin(React, require, core) {
       const value = useMemo(() => normalizePrefs(state.value), [state.value])
       const [draft, setDraft] = useState({ low: value.lowColor, high: value.highColor })
       const [textError, setTextError] = useState(null)
+      // Where the user last left the preview thumb (0..1). Session-only: it is
+      // a try-out control, not a stored preference.
+      const [previewAt, setPreviewAt] = useState(0.62)
       // 'idle' | 'saving' | 'error' (a save failed) | 'saved' (briefly, after success)
       const [saveNote, setSaveNote] = useState('idle')
       const mounted = useRef(true)
@@ -908,7 +1052,6 @@ export function createSliderPlugin(React, require, core) {
           setDraft(current => ({ ...current, [field]: typed.toLowerCase() }))
         }
       }
-      const previewStrength = strengthColor(value, 0.62)
       const status = saveNote === 'saving'
         ? { kind: 'saving', text: copy.saving }
         : saveNote === 'error' && state.error !== null && state.error !== undefined
@@ -951,15 +1094,17 @@ export function createSliderPlugin(React, require, core) {
             textError !== null ? h('p', { className: ROOT + '-set-error', role: 'alert' }, textError) : null,
             h('div', { className: ROOT + '-set-preview-wrap' },
               h('span', { className: ROOT + '-set-preview-label' }, copy.previewLabel),
-              h('span', { className: ROOT + '-set-preview', 'data-dsh-rs-preview': '', 'aria-hidden': 'true', style: { '--dsh-rs-low': value.lowColor, '--dsh-rs-high': value.highColor, '--dsh-rs-strength': previewStrength } },
-                h('span', { className: ROOT + '-set-preview-rail' }),
-                h('span', { className: ROOT + '-set-preview-fill' },
-                  h('span', { className: ROOT + '-set-preview-gradient' })),
-                h('span', { className: ROOT + '-set-preview-dots' },
-                  [0.25, 0.5, 0.75].map((at, i) => h('span', { key: i, className: ROOT + '-set-preview-dot' + (at <= 0.62 ? ' is-on' : ''), style: { left: (at * 100) + '%' } }))),
-                h('span', { className: ROOT + '-set-preview-thumb', style: { left: '62%' } }),
-              ),
+              h(PreviewTrack, {
+                fraction: previewAt,
+                onChange: setPreviewAt,
+                low: value.lowColor,
+                high: value.highColor,
+                particles: value.particles,
+                copy,
+              }),
+              h('span', { className: ROOT + '-set-preview-readout', 'data-dsh-rs-preview-readout': '', 'aria-hidden': 'true', style: { color: strengthColor(value, previewAt) } }, Math.round(previewAt * 100) + '%'),
             ),
+            h('p', { className: ROOT + '-set-hint', 'data-dsh-rs-preview-hint': '' }, copy.previewHint),
           ),
         ),
         h('section', { className: ROOT + '-set-group', 'aria-labelledby': ROOT + '-set-particles-title' },
@@ -1160,17 +1305,35 @@ export function createSliderPlugin(React, require, core) {
   position: absolute; display: block; width: var(--dsh-rs-p-size, 3px); height: var(--dsh-rs-p-size, 3px);
   margin: calc(var(--dsh-rs-p-size, 3px) / -2) 0 0 calc(var(--dsh-rs-p-size, 3px) / -2);
   background: var(--dsh-rs-on-fill, #ffffff); opacity: var(--dsh-rs-p-o, 0.9);
-  animation: ${ROOT}-twinkle var(--dsh-rs-p-dur, 2.2s) ease-in-out var(--dsh-rs-p-delay, 0s) infinite;
+  /* Two independent animations per particle: a slow drift with its own
+     distance and direction (transform), and a quicker twinkle (opacity).
+     Negative delays start the field mid-motion. The alternate direction makes every
+     particle float back and forth around its base position. */
+  animation:
+    ${ROOT}-drift var(--dsh-rs-p-dur, 4.4s) cubic-bezier(0.45, 0.05, 0.55, 0.95) var(--dsh-rs-p-delay, 0s) infinite alternate,
+    ${ROOT}-twinkle calc(var(--dsh-rs-p-dur, 4.4s) * 0.42) ease-in-out var(--dsh-rs-p-delay, 0s) infinite alternate;
   will-change: opacity, transform;
 }
 .${ROOT}-particle[data-dsh-rs-particle="dot"] { border-radius: 50%; corner-shape: round; }
 .${ROOT}-particle[data-dsh-rs-particle="star"] {
   border-radius: 0;
   clip-path: polygon(50% 0%, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0% 50%, 39% 39%);
+  /* Sparkles also spin a full turn while they drift. */
+  animation:
+    ${ROOT}-drift-spin var(--dsh-rs-p-dur, 4.4s) cubic-bezier(0.45, 0.05, 0.55, 0.95) var(--dsh-rs-p-delay, 0s) infinite alternate,
+    ${ROOT}-twinkle calc(var(--dsh-rs-p-dur, 4.4s) * 0.42) ease-in-out var(--dsh-rs-p-delay, 0s) infinite alternate;
+}
+@keyframes ${ROOT}-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(var(--dsh-rs-p-dx, 0px), var(--dsh-rs-p-dy, 0px), 0); }
+}
+@keyframes ${ROOT}-drift-spin {
+  from { transform: translate3d(0, 0, 0) rotate(0deg); }
+  to { transform: translate3d(var(--dsh-rs-p-dx, 0px), var(--dsh-rs-p-dy, 0px), 0) rotate(var(--dsh-rs-p-rot, 360deg)); }
 }
 @keyframes ${ROOT}-twinkle {
-  0%, 100% { opacity: var(--dsh-rs-p-o, 0.9); transform: scale(1); }
-  50% { opacity: calc(var(--dsh-rs-p-o, 0.9) * 0.28); transform: scale(0.68); }
+  from { opacity: var(--dsh-rs-p-o, 0.9); }
+  to { opacity: calc(var(--dsh-rs-p-o, 0.9) * 0.3); }
 }
 .${ROOT}-placeholder {
   display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px;
@@ -1305,13 +1468,32 @@ export function createSliderPlugin(React, require, core) {
 .${ROOT}-set-hex[aria-invalid="true"] { border-color: var(--dsw-alias-state-error-primary, #e5484d); }
 .${ROOT}-set-preview-wrap { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.12)); }
 .${ROOT}-set-preview-label { flex: none; font-size: 12px; color: var(--dsw-alias-label-secondary, #cfd3d6); }
-.${ROOT}-set-preview { position: relative; display: block; flex: 1 1 auto; max-width: 240px; height: 26px; container-type: inline-size; }
-.${ROOT}-set-preview-rail { position: absolute; left: 0; right: 0; top: 50%; height: 20px; transform: translateY(-50%); border-radius: 999px; corner-shape: round; background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 24%, transparent); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2, rgba(127,127,127,0.18)); }
-.${ROOT}-set-preview-fill { position: absolute; left: 0; top: 50%; height: 20px; width: 62%; transform: translateY(-50%); border-radius: 999px; corner-shape: round; overflow: hidden; }
-.${ROOT}-set-preview-gradient { position: absolute; left: 0; top: 0; height: 100%; width: 100cqw; background: linear-gradient(90deg, var(--dsh-rs-low, #3b82f6) 0%, var(--dsh-rs-high, #8b5cf6) 100%); }
-.${ROOT}-set-preview-dot { position: absolute; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; corner-shape: round; background: var(--dsw-alias-label-secondary, #8a8f98); }
-.${ROOT}-set-preview-dot.is-on { background: var(--dsw-alias-label-on-color, #ffffff); }
-.${ROOT}-set-preview-thumb { position: absolute; top: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; corner-shape: round; background: var(--dsh-rs-thumb-face, #ffffff); box-shadow: var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12)); }
+/* The preview is a working mini slider: the same geometry as the deck pill
+   (13 px inset/thumb radius) so the drag feels the same, a 30 px tall hit area
+   for comfortable grabbing, and a visible focus ring for keyboard use. */
+.${ROOT}-set-preview {
+  /* Same geometry tokens as the deck pill: the thumb radius is the inset and
+     the fill width is computed from them, so the thumb stays under the pointer. */
+  --dsh-rs-inset: 13px;
+  --dsh-rs-thumb-r: 13px;
+  position: relative; display: block; flex: 1 1 auto; max-width: 240px; height: 30px;
+  container-type: inline-size; border-radius: 999px; corner-shape: round; cursor: pointer; outline: none;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.${ROOT}-set-preview.is-dragging { cursor: grabbing; }
+.${ROOT}-set-preview:focus-visible { outline: 2px solid var(--dsh-rs-strength, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6))); outline-offset: 3px; }
+.${ROOT}-set-preview-rail { position: absolute; left: 0; right: 0; top: 50%; height: 20px; transform: translateY(-50%); border-radius: 999px; corner-shape: round; pointer-events: none; background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 24%, transparent); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2, rgba(127,127,127,0.18)); }
+.${ROOT}-set-preview-fill { position: absolute; left: 0; top: 50%; height: 20px; transform: translateY(-50%); border-radius: 999px; corner-shape: round; overflow: hidden; pointer-events: none; }
+.${ROOT}-set-preview-gradient { position: absolute; left: 0; top: 0; height: 100%; width: 100cqw; pointer-events: none; background: linear-gradient(90deg, var(--dsh-rs-low, #3b82f6) 0%, var(--dsh-rs-high, #8b5cf6) 100%); }
+.${ROOT}-set-preview-thumb {
+  position: absolute; top: 50%; box-sizing: border-box; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+  border-radius: 50%; corner-shape: round; pointer-events: none; user-select: none;
+  background: var(--dsh-rs-thumb-face, #ffffff);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dsh-rs-thumb-face, #ffffff) 92%, transparent), var(--dsw-shadow-lv1, 0 2px 4px rgba(0, 0, 0, 0.12));
+  transition: transform 120ms ease;
+}
+.${ROOT}-set-preview:hover .${ROOT}-set-preview-thumb, .${ROOT}-set-preview.is-dragging .${ROOT}-set-preview-thumb { transform: scale(1.08); }
+.${ROOT}-set-preview-readout { flex: none; min-width: 36px; text-align: right; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--dsh-rs-strength, var(--dsw-alias-label-secondary, #cfd3d6)); transition: color 140ms ease; }
 .${ROOT}-set-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .${ROOT}-set-status { min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #cfd3d6); overflow-wrap: anywhere; }
 .${ROOT}-set-status[data-dsh-rs-settings-status="error"] { color: var(--dsw-alias-state-error-primary, #e5484d); }
@@ -1326,8 +1508,9 @@ export function createSliderPlugin(React, require, core) {
 .${ROOT}-set-reset:disabled { opacity: 0.55; cursor: default; }
 
 @media (prefers-reduced-motion: reduce) {
-  .${ROOT}-thumb, .${ROOT}-fill, .${ROOT}-tick, .${ROOT}-switch, .${ROOT}-switch-thumb, .${ROOT}-level-value { transition: none; }
+  .${ROOT}-thumb, .${ROOT}-fill, .${ROOT}-tick, .${ROOT}-switch, .${ROOT}-switch-thumb, .${ROOT}-level-value, .${ROOT}-set-preview-thumb, .${ROOT}-set-preview-readout { transition: none; }
   .${ROOT}-spinner, .${ROOT}-switch-thumb { animation: none; }
+  /* Particles stay as static specks where they are. */
   .${ROOT}-particle { animation: none; opacity: var(--dsh-rs-p-o, 0.9); }
 }
 @media (max-width: 360px) {

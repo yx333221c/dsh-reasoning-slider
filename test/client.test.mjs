@@ -150,7 +150,13 @@ function useFakeTimers() {
 // --- selectors ---------------------------------------------------------------
 
 const hosts = () => h.hosts()
-const track = () => hosts().find(node => node.props?.role === 'slider')
+const track = () => hosts().find(node => node.props?.['data-dsh-rs-track'] !== undefined)
+const previewTrack = () => hosts().find(node => node.props?.['data-dsh-rs-preview'] !== undefined)
+const previewParticles = () => hosts().filter(node => node.props?.['data-dsh-rs-preview-particle'] !== undefined)
+const previewDots = () => hosts().filter(node => node.props?.['data-dsh-rs-preview-dot'] !== undefined)
+const previewThumb = () => hosts().find(n => n.props?.className === 'dsh-rs-set-preview-thumb')
+const previewFill = () => hosts().find(n => n.props?.className === 'dsh-rs-set-preview-fill')
+const previewReadout = () => { const n = hosts().find(x => x.props?.['data-dsh-rs-preview-readout'] !== undefined); return n === undefined ? '' : textIn(n.children) }
 const deck = () => hosts().find(node => node.props?.['data-dsh-rs-deck'] !== undefined)
 const teamSwitch = () => hosts().find(node => node.props?.['data-dsh-rs-team'] !== undefined)
 const ticks = () => hosts().filter(node => node.props?.['data-dsh-rs-tick'] !== undefined)
@@ -220,7 +226,20 @@ test('the stylesheet follows the theme: alias tokens for surfaces, gradient endp
     assert.ok(css.includes('--dsh-rs-inset: 13px;') && css.includes('--dsh-rs-thumb-r: 13px;'))
     assert.ok(css.includes('data-dsh-rs-particle="star"'), 'sparkle shape')
     assert.ok(css.includes('@keyframes dsh-rs-twinkle'), 'particles twinkle continuously')
+    // Particles move: a drift keyframe translates each particle by its own
+    // distance, sparkles also spin, and both are applied as infinite
+    // alternating animations (so the field never sits still).
+    assert.ok(css.includes('@keyframes dsh-rs-drift {') && css.includes('@keyframes dsh-rs-drift-spin {'))
+    assert.ok(css.includes('translate3d(var(--dsh-rs-p-dx, 0px), var(--dsh-rs-p-dy, 0px), 0)'))
+    assert.ok(css.includes('rotate(var(--dsh-rs-p-rot, 360deg))'))
+    assert.match(css, /\.dsh-rs-particle \{[^}]*animation:\s*\$\{ROOT\}-drift|\.dsh-rs-particle \{[^}]*animation:\s*[\s\S]*?dsh-rs-drift var\(--dsh-rs-p-dur, 4\.4s\)[^;]*infinite alternate/)
+    assert.match(css, /dsh-rs-twinkle calc\(var\(--dsh-rs-p-dur, 4\.4s\) \* 0\.42\)[^;]*infinite alternate/)
+    assert.ok(css.includes('data-dsh-rs-particle="star"') && /data-dsh-rs-particle="star"\] \{[^}]*dsh-rs-drift-spin/.test(css), 'sparkles spin while drifting')
     assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'))
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.dsh-rs-particle \{ animation: none; opacity: var\(--dsh-rs-p-o, 0\.9\); \}/)
+    // The preview is a draggable mini slider: it declares the same geometry tokens as the deck.
+    assert.match(css, /\.dsh-rs-set-preview \{[^}]*--dsh-rs-inset: 13px;[^}]*--dsh-rs-thumb-r: 13px;[^}]*touch-action: none;/)
+    assert.match(css, /\.dsh-rs-set-preview:focus-visible \{ outline: 2px solid var\(--dsh-rs-strength/)
     assert.ok(css.includes('data-dsh-rs-hint'), 'hover hint drawn on the model row')
     assert.ok(css.includes('.dsh-rs-set-color') && css.includes('.dsh-rs-set-card'), 'settings page styles')
     assert.match(css, /\[data-model-menu\]\[data-dsh-rs-panel="root"\] > button\[role="menuitem"\]:not\(:has\(\[data-provider-id\]\)\) \{ display: none !important; \}/)
@@ -1076,4 +1095,198 @@ test('a failed save reverts the setting to the last confirmed value and reports 
     assert.equal(track().props['data-dsh-rs-particles'], 'on')
     assert.equal(deck().props['data-dsh-rs-strength'], '#636ff6')
   } finally { restore(); h.unmount() }
+})
+
+// --- v0.3.1: moving particles and the draggable settings preview ---------------
+
+test('every particle carries its own motion parameters: a drift distance, sparkles a spin, distinct negative delays', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    await h.settle(() => client.render())
+    const all = particles()
+    assert.equal(all.length, 21)
+    const dxs = all.map(p => parseFloat(p.props.style['--dsh-rs-p-dx']))
+    const dys = all.map(p => parseFloat(p.props.style['--dsh-rs-p-dy']))
+    const durs = all.map(p => parseFloat(p.props.style['--dsh-rs-p-dur']))
+    const delays = all.map(p => parseFloat(p.props.style['--dsh-rs-p-delay']))
+    assert.ok(dxs.every(Number.isFinite) && dys.every(Number.isFinite), 'every particle has numeric drift offsets')
+    assert.ok(dxs.every(dx => Math.abs(dx) >= 10), 'every particle drifts at least 10 px horizontally')
+    assert.ok(dys.every(dy => Math.abs(dy) >= 1.5), 'and a little vertically')
+    assert.ok(dxs.some(dx => dx > 0) && dxs.some(dx => dx < 0), 'particles drift in both directions')
+    assert.ok(new Set(dxs.map(dx => dx.toFixed(1))).size >= 10, 'distances vary between particles')
+    assert.ok(durs.every(d => d >= 2.9 && d <= 6.1), 'each particle has its own drift period')
+    assert.ok(delays.every(d => d < 0), 'negative delays: the field is already mid-motion on first paint')
+    assert.ok(new Set(delays.map(d => d.toFixed(2))).size >= 10, 'phases differ so the field never pulses in unison')
+    for (const p of all) {
+      if (p.props['data-dsh-rs-particle'] === 'star') assert.equal(p.props.style['--dsh-rs-p-rot'], '360deg', 'sparkles spin a full turn')
+      else assert.equal(p.props.style['--dsh-rs-p-rot'], '0deg', 'dots only drift')
+    }
+    // The particles sit inside the fill's clipped layer, so drift never spills past the crossed part.
+    const field = particleField()
+    assert.equal(field.props['aria-hidden'], 'true')
+    // No JavaScript timer drives the motion: it is pure CSS animation.
+    const restoreTimers = useFakeTimers()
+    try {
+      track().props.onPointerMove({ clientX: xFor(0.8), pointerId: 7 })
+      track().props.onKeyDown(keyEvent('ArrowLeft'))
+      await h.settle(() => client.render())
+      assert.equal(timers.length, 0)
+    } finally { restoreTimers() }
+  } finally { restore(); h.unmount() }
+})
+
+test('the settings preview is a real draggable mini slider that mirrors the deck without saving anything', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient()
+    const render = () => client.render()
+    await h.settle(render)
+    const pv = () => previewTrack()
+    assert.equal(pv().props.role, 'slider')
+    assert.equal(pv().props.tabIndex, 0)
+    assert.equal(pv().props['aria-label'], '试一试强度渐变')
+    assert.equal(pv().props['aria-valuemin'], 0)
+    assert.equal(pv().props['aria-valuemax'], 100)
+    assert.equal(pv().props['aria-valuenow'], 62)
+    assert.equal(pv().props['aria-valuetext'], '强度 62%')
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 0.62)
+    assert.equal(pv().props.style['--dsh-rs-low'], '#3b82f6')
+    assert.equal(pv().props.style['--dsh-rs-high'], '#8b5cf6')
+    assert.equal(pv().props.style['--dsh-rs-strength'], mixColor('#3b82f6', '#8b5cf6', 0.62))
+    assert.equal(previewReadout(), '62%')
+    // Rest state mirrors the deck with particles on: 21 moving particles in the crossed part, only the uncrossed dots visible.
+    assert.equal(previewParticles().length, 21)
+    assert.equal(previewParticles().filter(p => p.props['data-dsh-rs-preview-particle'] === 'star').length, 4)
+    assert.ok(previewParticles().every(p => parseFloat(p.props.style['--dsh-rs-p-dx']) !== 0 && parseFloat(p.props.style['--dsh-rs-p-delay']) < 0))
+    assert.deepEqual(previewDots().map(d => d.props['data-dsh-rs-preview-dot-on']), ['false', 'false'], 'stops at 0.75 and 1.0 are still ahead of 0.62')
+    // The preview slider and the deck slider are distinct elements: the preview never becomes the deck.
+    assert.notEqual(pv(), track())
+    const before = { writes: client.calls.prefsWrite.length, reads: client.calls.prefsRead, selects: client.calls.select.length, deck: deck().props['data-dsh-rs-strength'], deckFraction: track().props['data-dsh-rs-fraction'] }
+    // Real pointer interaction on the preview: its rect in the harness is 120 wide starting at x=100 (inset 13 => 94 usable).
+    const px = f => 113 + f * 94
+    pv().props.onPointerDown(pointer(px(0.62)))
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-dragging'], 'true')
+    pv().props.onPointerMove({ clientX: px(0.2), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 0.2, 'thumb follows the pointer continuously (no snapping to stops)')
+    assert.equal(pv().props['aria-valuenow'], 20)
+    assert.equal(pv().props['aria-valuetext'], '强度 20%')
+    assert.equal(pv().props.style['--dsh-rs-strength'], mixColor('#3b82f6', '#8b5cf6', 0.2))
+    assert.equal(previewReadout(), '20%')
+    assert.ok(previewFill().props.style.width.includes('* 0.2)'), 'fill edge follows the thumb')
+    assert.ok(previewThumb().props.style.left.includes('* 0.2)'))
+    assert.equal(previewParticles().length, 21, 'particles remain while dragging')
+    assert.equal(previewDots().length, 4, 'only the four uncrossed dots remain')
+    pv().props.onPointerMove({ clientX: px(0.8), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 0.8)
+    assert.equal(pv().props.style['--dsh-rs-strength'], mixColor('#3b82f6', '#8b5cf6', 0.8))
+    assert.equal(previewDots().length, 1)
+    pv().props.onPointerMove({ clientX: px(1.5), pointerId: 7 })
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 1, 'clamped at the high end')
+    assert.equal(pv().props['aria-valuenow'], 100)
+    assert.equal(previewDots().length, 0)
+    pv().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-dragging'], undefined)
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 1, 'the preview thumb stays where it was left (unlike the deck it has no stop to snap to)')
+    // Keyboard: arrows step 10 %, PageUp/Down 25 %, Home/End the ends.
+    const press = async (key) => { let prevented = false; pv().props.onKeyDown({ key, preventDefault() { prevented = true }, stopPropagation() {} }); await h.settle(render); return prevented }
+    assert.equal(await press('ArrowLeft'), true)
+    assert.equal(pv().props['aria-valuenow'], 90)
+    assert.equal(await press('PageDown'), true)
+    assert.equal(pv().props['aria-valuenow'], 65)
+    assert.equal(await press('Home'), true)
+    assert.equal(pv().props['aria-valuenow'], 0)
+    assert.equal(pv().props.style['--dsh-rs-strength'], '#3b82f6')
+    assert.equal(previewDots().length, 4, 'all four higher dots are uncrossed at 0 %')
+    assert.equal(await press('End'), true)
+    assert.equal(pv().props['aria-valuenow'], 100)
+    assert.equal(pv().props.style['--dsh-rs-strength'], '#8b5cf6')
+    assert.equal(await press('a'), false, 'unrelated keys are ignored')
+    assert.equal(pv().props['aria-valuenow'], 100)
+    // Nothing the preview did touched preferences, the deck or the model selection.
+    assert.equal(client.calls.prefsWrite.length, before.writes, 'dragging the preview never saves a preference')
+    assert.equal(client.calls.prefsRead, before.reads, 'no extra reads')
+    assert.equal(client.calls.select.length, before.selects, 'dragging the preview never changes the reasoning level')
+    assert.equal(deck().props['data-dsh-rs-strength'], before.deck, 'the deck keeps its own strength')
+    assert.equal(track().props['data-dsh-rs-fraction'], before.deckFraction)
+    assert.equal(valueText(), 'High')
+  } finally { restore(); h.unmount() }
+})
+
+test('the preview follows the current colours and particle switch: moving particles when on, in-pill dots when off', async () => {
+  const restore = h.useDocument()
+  try {
+    const client = startClient({ prefs: { lowColor: '#ff5500', highColor: '#00c896', particles: true } })
+    const render = () => client.render()
+    await h.settle(render)
+    const pv = () => previewTrack()
+    assert.equal(pv().props.style['--dsh-rs-low'], '#ff5500')
+    assert.equal(pv().props.style['--dsh-rs-high'], '#00c896')
+    assert.equal(pv().props.style['--dsh-rs-strength'], mixColor('#ff5500', '#00c896', 0.62))
+    assert.equal(previewParticles().length, 21)
+    assert.deepEqual(previewDots().map(d => d.props['data-dsh-rs-preview-dot-on']), ['false', 'false'])
+    // Custom colour typed in: the preview recolours at once.
+    hexInputs()[0].props.onChange({ target: { value: '#123456' } })
+    await h.settle(render)
+    assert.equal(pv().props.style['--dsh-rs-low'], '#123456')
+    assert.equal(pv().props.style['--dsh-rs-strength'], mixColor('#123456', '#00c896', 0.62))
+    // Particles off: the preview shows the dots inside its pill, lit up to the thumb.
+    prefSwitch().props.onClick()
+    await h.settle(render)
+    assert.equal(previewParticles().length, 0, 'no particle elements in the preview when off')
+    assert.deepEqual(previewDots().map(d => d.props['data-dsh-rs-preview-dot-on']), ['true', 'true', 'true', 'false', 'false'])
+    // Moving the preview thumb with particles off lights/unlights dots with the fill edge.
+    pv().props.onPointerDown(pointer(113 + 0.3 * 94))
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 0.3)
+    assert.deepEqual(previewDots().map(d => d.props['data-dsh-rs-preview-dot-on']), ['true', 'true', 'false', 'false', 'false'])
+    pv().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    // Back on: the moving field returns, covering the crossed dots, and the thumb stays at 30 %.
+    prefSwitch().props.onClick()
+    await h.settle(render)
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 0.3, 'preview thumb position is local UI state and survives a preference change')
+    assert.equal(previewParticles().length, 21)
+    assert.deepEqual(previewDots().map(d => d.props['data-dsh-rs-preview-dot-on']), ['false', 'false', 'false'], 'the two crossed dots (0 % and 25 %) are replaced by particles; the three ahead stay grey')
+    // Reset: colours and particles go back to defaults; the preview thumb stays where it was left.
+    resetButton().props.onClick()
+    await h.settle(render)
+    assert.equal(pv().props.style['--dsh-rs-low'], '#3b82f6')
+    assert.equal(pv().props.style['--dsh-rs-high'], '#8b5cf6')
+    assert.equal(pv().props['data-dsh-rs-preview-fraction'], 0.3)
+    assert.equal(previewParticles().length, 21)
+    assert.equal(previewReadout(), '30%')
+  } finally { restore(); h.unmount() }
+})
+
+test('the preview survives re-renders by unrelated settings and never schedules timers; unmount cleans up', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    const client = startClient()
+    const render = () => client.render()
+    await h.settle(render)
+    previewTrack().props.onPointerDown(pointer(113 + 0.4 * 94))
+    await h.settle(render)
+    previewTrack().props.onPointerUp({ pointerId: 7 })
+    await h.settle(render)
+    assert.equal(previewTrack().props['aria-valuenow'], 40)
+    // Toggling the particle switch and typing an invalid hex do not reset the preview position.
+    prefSwitch().props.onClick()
+    await h.settle(render)
+    hexInputs()[1].props.onChange({ target: { value: 'nope' } })
+    await h.settle(render)
+    assert.equal(previewTrack().props['aria-valuenow'], 40)
+    assert.equal(timers.filter(t => t.ms === 1800).length, 1, 'only the Saved note timer exists; motion is CSS, not timers')
+    h.unmount()
+    const timersAfter = timers.length
+    assert.equal(h.tree.length, 0)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(timers.length, timersAfter)
+  } finally { restoreTimers(); restore(); h.unmount() }
 })
