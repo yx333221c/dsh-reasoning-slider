@@ -560,10 +560,49 @@ v0.2 `Slider "思考强度"` and the teamwork toggle; the native effort row and
 the old summary row were absent. That session was mid-turn, so no value was
 changed in the real desktop window.
 
-For `0.3.0` the installed bundle was again replaced through the plugin manager
-with the npm release; see the release notes / the closing entry below for what
-the running desktop exposed. As before, value changes and the settings route
-were exercised on the scratch host, not on the user's account.
+For `0.3.0` the installed bundle was again replaced through the plugin manager:
+the installed `0.2.0` was removed (`remove_bundle`, applied) and
+`@yx333221c/dsh-reasoning-slider@0.3.0` was installed (`install_bundle`,
+applied, resolved from npm; registry shasum
+`bf92eb278c290f553c2ad6e6783ecb370610fc35`, the tarball built from the release
+commit `61fccf7`). The desktop profile's `node_modules` copy reports version
+`0.3.0`, and its `client.js`, `index.js` and `core.js` are byte-identical to
+the repository files; the installed `client.js` contains `'settings.section'`
+and `/reasoning-slider/api/prefs`, and no longer contains the `∞` glyph or
+`data-dsh-rs-sparks`. The running desktop window (DSH `0.3.0-rc.2`, real
+DeepSeek provider model, no profile file edited by hand, no restart needed for
+the browser half) then exposed through the Windows accessibility tree, after
+expanding the model seat:
+
+- the composer model seat still reads
+  `选择模型，当前 DeepSeek-V4.1-Flash-1214 · x0.12→x0.06，推理等级 Extra High`
+  and carries no plugin slider;
+- `Menu "模型与推理等级"` contains:
+  - `MenuItem "DeepSeek-V4.1-Flash-1214 · x0.12→x0.06 复杂任务表现更优，但 token 开销更高。"`
+    — the centred model row. The trailing hint is the row's `::after`
+    generated content (the hint is transparent until the teamwork switch is
+    hovered or focused; the generated text is nevertheless part of the row's
+    accessible name, which also makes the hint discoverable to screen readers);
+  - `Slider "思考强度" = "Extra High 思考强度"` with the same drag hint as
+    before — the v0.3 slider, reporting the same `Extra High` as the seat;
+  - `Text "智能体团队协作"` and `Button "智能体团队协作"` with the Toggle
+    pattern and `helpText="复杂任务表现更优，但 token 开销更高。"` — the inline
+    switch now carrying the short hint as its accessible description/tooltip;
+- the native `推理等级` row is absent from the tree; Escape closed the picker
+  and returned focus to the seat.
+
+As in the earlier rounds, that session was mid-turn, so no value was changed
+in the real desktop window; value changes, colours, particles, the settings
+page, persistence and the hover hint were exercised on the scratch host
+described above, not on the user's account.
+
+The Host half also came up in the running desktop without a restart: an
+unauthenticated loopback probe of `http://127.0.0.1:52687/reasoning-slider/api/prefs`
+returned `401 Unauthorized` with `cache-control: no-store`, while
+`/reasoning-slider/api/nonexistent` and another unknown path returned `404` —
+so the route is registered and the bundled WebServer enforces its `auth:
+'required'` gate before the handler runs. The authenticated `GET`/`PUT` flow
+through that route was exercised on the scratch host only.
 
 ## History
 
