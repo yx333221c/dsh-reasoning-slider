@@ -803,6 +803,58 @@ so the route is registered and the bundled WebServer enforces its `auth:
 'required'` gate before the handler runs. The authenticated `GET`/`PUT` flow
 through that route was exercised on the scratch host only.
 
+After the desktop app updated to DSH `0.4.0-rc.2`, the desktop profile still
+listed `@yx333221c/dsh-reasoning-slider@0.3.1` in its dependencies and
+`dsh.profile.bundles`, and the package was present in the profile's
+`node_modules`, but the running 0.4 host's active plugin rows did not contain
+`reasoning-slider` at all (`list_plugins` reported 263 entries without it), and
+the plugin showed as disabled. This matches the declared-range refusal: 0.3.1
+declares `^0.3.0-rc.2`, which rejects `0.4.0-rc.2`. (DSH's own launcher line
+for the refusal is not captured here; the runtime version was read through
+`Runtime.getVersion` as `0.4.0-rc.2` and the declared range was read from the
+installed manifest.)
+
+For `0.4.0` the same manager route was used: `remove_bundle` removed the
+installed `0.3.1` (`applied`), then `install_bundle` with
+`@yx333221c/dsh-reasoning-slider@0.4.0` (resolved from npm; registry shasum
+`a9dedc6c9a7b846f5450e57a74725f8abb6e2f48`, the tarball built from release
+commit `c5fd23a`) returned `enabled: true`, `version: 0.4.0`,
+`application: 'applied'`. The profile's `package.json` dependency now reads
+`0.4.0`; the installed `package.json`, `client.js`, `index.js` and `core.js`
+are byte-identical to the repository files, and the installed manifest
+declares `engines.dsh: ^0.4.0-rc.2`. A fresh `list_plugins` from the running
+desktop then reported
+`include:reasoning-slider` → `moduleName: @yx333221c/dsh-reasoning-slider`,
+`enabled: true`, `fiberPhase: active`, `patchId: reasoning-slider` (total 264
+rows).
+
+The running desktop window (DSH `0.4.0-rc.2`) was then inspected through
+Windows UI Automation (PowerShell `UIAutomationClient`; the same information
+the earlier CUA trees showed):
+
+- the composer model seat read
+  `选择模型，当前 DeepSeek-V4.1-Flash · x0.11，推理等级 Max`
+  (`helpText: DeepSeek-V4.1-Flash · x0.11 · Max`);
+- expanding that seat (read-only, via `ExpandCollapsePattern.Expand`) added
+  the deck's rows to the window's automation tree:
+  - `Menu` `模型与推理等级`;
+  - `MenuItem` `DeepSeek-V4.1-Flash · x0.11 夜间折扣 复杂任务表现更优，但 token 开销更高。`
+    — the centred model row (the trailing text is its `::after` hint content);
+  - `Slider` `思考强度` with `value=2 min=0 max=2` and the drag hint as
+    helpText — the plugin's slider, matching the seat's `Max`;
+  - `Button` `智能体团队协作` with Toggle pattern `Off` and
+    `helpText: 复杂任务表现更优，但 token 开销更高。`;
+- the menu was collapsed again immediately; no value, switch or setting was
+  changed in the real desktop window. The full pointer/keyboard/settings
+  verification was done on the scratch 0.4.0-rc.2 host described above.
+
+The Host half of `0.4.0` was also live in the running desktop without a
+restart: an unauthenticated probe of
+`http://127.0.0.1:49993/reasoning-slider/api/prefs` returned `401 Unauthorized`
+while `/reasoning-slider/api/nonexistent` returned `404`. The desktop web port
+was `49993` in this round (it changes per launch). The authenticated GET/PUT
+flow and invalid-input 400/405 responses were exercised on the scratch host.
+
 ## History
 
 ### 0.2 deck inside the model picker
