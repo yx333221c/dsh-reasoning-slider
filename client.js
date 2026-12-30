@@ -345,6 +345,7 @@ const COPY = Object.freeze({
     dismiss: 'Dismiss',
     team: 'Agent teamwork',
     teamFailed: 'Could not confirm the agent teamwork setting was saved. Try again: {message}',
+    teamDefaultFailed: 'Team mode changed for this session. Could not confirm the default was saved for new sessions.',
     teamDisableTitle: 'Disable agent teamwork?',
     teamDisableDescription: 'Disabling agent teamwork during a conversation stops the use of shared task tools and team coordination instructions.',
     teamDisableWarning: 'Disabling it may affect cache reuse, increase subsequent token usage and costs, and affect collaboration on the current task.',
@@ -392,6 +393,7 @@ const COPY = Object.freeze({
     dismiss: '关闭提示',
     team: '智能体团队协作',
     teamFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
+    teamDefaultFailed: '本次会话已切换，无法确认新会话的默认值是否已保存',
     teamDisableTitle: '确认关闭智能体团队协作？',
     teamDisableDescription: '对话过程中关闭智能体团队协作，将停止共享任务工具和团队协调指令。',
     teamDisableWarning: '关闭后可能影响缓存复用、增加后续 token 用量与开销，并影响当前任务的协作效果。',
@@ -471,6 +473,8 @@ function createSliderPlugin(React, require, core) {
   const ROOT = 'dsh-rs'
   /** How long the settings page keeps its Saved confirmation visible. */
   const SAVED_NOTE_MS = 1800
+  /** How long the teamwork-default warning toast stays after the dialog closes. */
+  const TEAM_WARNING_MS = 5000
 
   /** Locale id from the host locale service, read defensively. */
   function activeLocale(ctx) {
@@ -1170,7 +1174,12 @@ function createSliderPlugin(React, require, core) {
         setTeamOptimistic(enabled)
         Promise.resolve().then(() => ports.setTeam(sessionId, enabled)).then((result) => {
           if (!mounted.current) return
-          if (result !== null && typeof result === 'object' && result.ok === true) return
+          if (result !== null && typeof result === 'object' && result.ok === true) {
+            // DSH 0.4 also stores the choice as the default for new root sessions. The
+            // session itself switched; if saving that default failed, say so (do not revert).
+            if (result.warning) reportTeamFailure(copyRef.current.teamDefaultFailed)
+            return
+          }
           setTeamOptimistic(null)
           const detail = result?.error?.message ?? result?.error?.code ?? ''
           reportTeamFailure(copyRef.current.teamFailed.replace('{message}', String(detail)))
@@ -1338,8 +1347,16 @@ function createSliderPlugin(React, require, core) {
         () => null,
       )
       const [state, setState] = useState({ kind: 'ready' })
+      // A short warning shown after the dialog closes (DSH 0.4: the session switched but
+      // the new-session default could not be confirmed as saved).
+      const [toast, setToast] = useState(null)
       const mounted = useRef(true)
       useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+      useEffect(() => {
+        if (toast === null) return undefined
+        const timer = setTimeout(() => { if (mounted.current) setToast(null) }, TEAM_WARNING_MS)
+        return () => clearTimeout(timer)
+      }, [toast])
       const copyRef = useRef(copy)
       copyRef.current = copy
       const cancel = useCallback(() => {
@@ -1354,6 +1371,7 @@ function createSliderPlugin(React, require, core) {
         Promise.resolve().then(() => ports.setTeam(sessionId, false)).then((result) => {
           if (!mounted.current) return
           if (result !== null && typeof result === 'object' && result.ok === true) {
+            if (result.warning) setToast(copyRef.current.teamDefaultFailed)
             teamStore.close()
             setState({ kind: 'ready' })
             return
@@ -1374,11 +1392,11 @@ function createSliderPlugin(React, require, core) {
         document.addEventListener('keydown', onKey, true)
         return () => document.removeEventListener('keydown', onKey, true)
       }, [request, cancel])
-      if (request === null || typeof document === 'undefined') return null
+      if (typeof document === 'undefined') return null
       const saving = state.kind === 'saving'
       const titleId = ROOT + '-team-dialog-title'
       const descId = ROOT + '-team-dialog-desc'
-      const node = h('div', {
+      const dialogNode = request === null ? null : h('div', {
         className: ROOT + '-dialog-layer',
         'data-dsh-rs-team-dialog': '',
         onMouseDown: (event) => { if (event.target === event.currentTarget) cancel() },
@@ -1403,6 +1421,14 @@ function createSliderPlugin(React, require, core) {
             h('button', { type: 'button', className: ROOT + '-btn ' + ROOT + '-btn-primary', disabled: saving, onClick: confirm }, saving ? copy.pending : copy.teamDisableConfirm)),
         ),
       )
+      const toastNode = toast === null ? null : h('div', { className: ROOT + '-toast-layer', 'data-dsh-rs-team-toast-layer': '' },
+        h('div', { className: ROOT + '-toast', role: 'status', 'aria-live': 'polite', 'data-dsh-rs-team-toast': '' },
+          h('span', { className: ROOT + '-toast-text' }, toast),
+          h('button', { type: 'button', className: ROOT + '-toast-close', 'aria-label': copy.dismiss, onClick: () => setToast(null) }, '×'),
+        ),
+      )
+      const node = dialogNode !== null ? dialogNode : toastNode
+      if (node === null) return null
       let render = null
       try { render = typeof require === 'function' ? require('react-dom') : null } catch {}
       return render !== null && typeof render?.createPortal === 'function' ? render.createPortal(node, document.body) : node
@@ -1853,6 +1879,25 @@ function createSliderPlugin(React, require, core) {
   color: var(--dsw-alias-label-primary-foreground, #0f1115); font-weight: 600;
 }
 .${ROOT}-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary, #f9fafb)); }
+/* ---------- short warning toast (DSH 0.4 teamwork default) ---------- */
+.${ROOT}-toast-layer {
+  position: fixed; left: 0; right: 0; bottom: 28px; z-index: 1300; display: flex; justify-content: center;
+  padding: 0 16px; box-sizing: border-box; pointer-events: none;
+}
+.${ROOT}-toast {
+  pointer-events: auto; display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  max-width: min(460px, 100%); padding: 9px 10px 9px 14px; border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-2, #232324); color: var(--dsw-alias-label-primary, #f9fafb);
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.2));
+  box-shadow: var(--dsw-elevation-prominent, 0 3px 8px rgba(0, 0, 0, 0.1));
+  font-family: inherit; font-size: 13px; line-height: 20px; text-align: left; white-space: normal;
+}
+.${ROOT}-toast-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.${ROOT}-toast-close {
+  flex: none; border: none; background: transparent; color: inherit; font: inherit; font-size: 15px; line-height: 20px;
+  cursor: pointer; padding: 0 4px; opacity: 0.8; border-radius: 4px;
+}
+.${ROOT}-toast-close:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6)); outline-offset: 1px; }
 
 /* ---------- settings page section (settings.section) ---------- */
 .${ROOT}-set {
@@ -1953,7 +1998,7 @@ function createSliderPlugin(React, require, core) {
     })()
     const { makeDeck, makeTeamOverlay, makeTeamConfirmStore, makeSettings, makePrefsSource, STYLE } = view.createSliderPlugin(React, require, core)
     return {
-      inject: ['slots', 'locale', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.agentTeams'],
+      inject: ['slots', 'locale', 'sessions', 'remote', 'remote:models', 'remote:session', 'remote:agentTeams'],
       apply(ctx) {
         const ports = {
           async readCatalog() {
@@ -1982,7 +2027,15 @@ function createSliderPlugin(React, require, core) {
             if (typeof remote?.agentTeams?.setEnabled !== 'function') {
               return Promise.resolve({ ok: false, error: { code: 'agent-team/unavailable', message: 'Agent teamwork is not available in this DSH build.' } })
             }
-            return remote.agentTeams.setEnabled(sessionId, enabled)
+            return Promise.resolve().then(() => remote.agentTeams.setEnabled(sessionId, enabled)).then((response) => {
+              if (response === null || typeof response !== 'object' || response.ok !== true) return response
+              // DSH 0.4: the teamwork switch also remembers its value as the default for new root sessions.
+              // The shipped switch persists that through the configForms service; mirror it here (best effort).
+              let form
+              try { form = ctx.get('configForms')?.get?.('agent-team') } catch {}
+              if (form === undefined || form === null || typeof form.set !== 'function') return response
+              return Promise.resolve().then(() => form.set('defaultEnabled', enabled)).then((saved) => (saved === false ? { ...response, warning: 'agent-team/default-not-saved' } : response), () => ({ ...response, warning: 'agent-team/default-not-saved' }))
+            })
           },
           isSubagent(sessionId) {
             const sessions = ctx.get('sessions')

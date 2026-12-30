@@ -36,7 +36,7 @@ const CATALOG = { ok: true, value: { groups: GROUPS, default: { provider: 'fixtu
 const sel = (model = 'three', reasoningEffort = 'high') => ({ provider: 'fixture', model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })
 const view = (model = 'three', reasoningEffort = 'high') => ({ lastUsed: sel(model, reasoningEffort), next: sel(model, reasoningEffort) })
 
-function startClient({ catalog = CATALOG, projection = view(), team = { enabled: false }, selectModel, selectModelByUser, setEnabled, subagentAddress, locale = 'zh', prefs, prefsRead, prefsWrite } = {}) {
+function startClient({ catalog = CATALOG, projection = view(), team = { enabled: false }, selectModel, selectModelByUser, setEnabled, subagentAddress, locale = 'zh', prefs, prefsRead, prefsWrite, configForms } = {}) {
   let registered
   const fakeWindow = { __ModuleLoader__: { load(definition) { registered = definition } } }
   const portals = []
@@ -48,7 +48,7 @@ function startClient({ catalog = CATALOG, projection = view(), team = { enabled:
   new Function('window', 'document', 'require', source)(fakeWindow, h.document ?? undefined, require)
   assert.equal(registered.id, '@yx333221c/dsh-reasoning-slider')
   const exported = registered.factory(require)
-  const calls = { catalog: 0, select: [], byUser: [], setEnabled: [], prefsRead: 0, prefsWrite: [] }
+  const calls = { catalog: 0, select: [], byUser: [], setEnabled: [], prefsRead: 0, prefsWrite: [], teamDefaults: [] }
   // In-memory stand-in for the Host half's preferences route.
   let store = { ...DEFAULT_PREFS, ...(prefs ?? {}) }
   globalThis.fetch = async (url, init = {}) => {
@@ -81,11 +81,29 @@ function startClient({ catalog = CATALOG, projection = view(), team = { enabled:
     agentTeams: { setEnabled: async (sessionId, enabled) => { calls.setEnabled.push({ sessionId, enabled }); return typeof setEnabled === 'function' ? setEnabled(sessionId, enabled) : setEnabled ?? { ok: true, value: { enabled } } } },
     $on: () => () => {},
   }
+  // DSH 0.4's client configForms service: the shipped teamwork switch saves the
+  // choice as the default for new root sessions via forms.get('agent-team').set('defaultEnabled', value).
+  let configFormsService
+  if (configForms === 'missing') configFormsService = undefined
+  else if (configForms === 'no-form') configFormsService = { get: id => { calls.teamDefaultsLookups = (calls.teamDefaultsLookups ?? 0) + 1; assert.equal(id, 'agent-team'); return undefined } }
+  else if (typeof configForms === 'object' && configForms !== null) configFormsService = configForms
+  else configFormsService = {
+    get(id) {
+      assert.equal(id, 'agent-team')
+      return {
+        async set(field, value) {
+          calls.teamDefaults.push({ id, field, value })
+          return typeof configForms === 'function' ? configForms(field, value) : true
+        },
+      }
+    },
+  }
   const ctx = {
     get(name) {
       if (name === 'remote') return remote
       if (name === 'sessions') return { subagentAddress: id => (typeof subagentAddress === 'function' ? subagentAddress(id) : subagentAddress) }
       if (name === 'locale') return localeService
+      if (name === 'configForms') return configFormsService
       return undefined
     },
     slots: {
@@ -198,7 +216,9 @@ test('registers inside the shipped picker, the frame overlay and the settings pa
     assert.deepEqual(seats, ['conversation.input.model.options', 'shell.overlay', 'settings.section'])
     assert.equal(seats.includes('conversation.input.model'), false, 'the native trigger and model list stay in place')
     assert.equal(seats.includes('conversation.input.right'), false, 'the old inline composer chip is gone')
-    for (const needed of ['slots', 'locale', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.agentTeams']) assert.ok(client.exported.inject.includes(needed), `declares ${needed}`)
+    // DSH 0.4 names associated Cordis services with ':' (remote:<namespace>); property access stays dotted.
+    for (const needed of ['slots', 'locale', 'sessions', 'remote', 'remote:models', 'remote:session', 'remote:agentTeams']) assert.ok(client.exported.inject.includes(needed), `declares ${needed}`)
+    assert.equal(client.exported.inject.some(key => key.startsWith('remote.')), false, 'no dotted associated service keys remain (removed in a later Cordis release)')
     assert.equal(client.calls.catalog, 0, 'nothing is fetched until the deck is actually rendered')
     assert.equal(client.calls.prefsRead, 0, 'nothing is fetched until a component mounts')
     assert.equal(h.document.head.children.length, 1, 'one stylesheet installed')
@@ -1288,5 +1308,200 @@ test('the preview survives re-renders by unrelated settings and never schedules 
     assert.equal(h.tree.length, 0)
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(timers.length, timersAfter)
+  } finally { restoreTimers(); restore(); h.unmount() }
+})
+
+// --- DSH 0.4: teamwork switch also remembers the default for new root sessions ---------------
+
+test('DSH 0.4: enabling teamwork in the deck saves the session value and then the new-session default', async () => {
+  const restore = h.useDocument()
+  try {
+    const order = []
+    let team = { enabled: false }
+    const client = startClient({
+      team: () => team,
+      setEnabled: async (sessionId, enabled) => { order.push(['session', sessionId, enabled]); team = { enabled }; return { ok: true, value: { enabled } } },
+      configForms: async (field, value) => { order.push(['default', field, value]); return true },
+    })
+    const render = () => client.render()
+    await h.settle(render)
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.deepEqual(order, [['session', 's-1', true], ['default', 'defaultEnabled', true]], 'setEnabled first, then the configForms default')
+    assert.deepEqual(client.calls.teamDefaults, [{ id: 'agent-team', field: 'defaultEnabled', value: true }])
+    assert.equal(teamSwitch().props['aria-checked'], 'true')
+    assert.equal(teamSwitch().props['data-dsh-rs-team-pending'], undefined)
+    assert.equal(client.calls.reported, undefined, 'no warning when the default saved')
+  } finally { restore(); h.unmount() }
+})
+
+test('DSH 0.4: turning teamwork off for a fresh session also saves the new-session default as false', async () => {
+  const restore = h.useDocument()
+  try {
+    let team = { enabled: true }
+    const client = startClient({
+      team: () => team,
+      projection: { lastUsed: null, next: null },
+      setEnabled: async (sessionId, enabled) => { team = { enabled }; return { ok: true, value: { enabled } } },
+    })
+    const render = () => client.render()
+    await h.settle(render)
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.deepEqual(client.calls.setEnabled, [{ sessionId: 's-1', enabled: false }])
+    assert.deepEqual(client.calls.teamDefaults, [{ id: 'agent-team', field: 'defaultEnabled', value: false }])
+    assert.equal(teamSwitch().props['aria-checked'], 'false')
+    assert.equal(client.calls.reported, undefined)
+  } finally { restore(); h.unmount() }
+})
+
+test('DSH 0.4: if saving the new-session default fails, the switch stays on and the deck reports the warning', async () => {
+  const restore = h.useDocument()
+  try {
+    let team = { enabled: false }
+    const client = startClient({
+      team: () => team,
+      setEnabled: async (sessionId, enabled) => { team = { enabled }; return { ok: true, value: { enabled } } },
+      configForms: async () => false,
+    })
+    const render = () => client.render()
+    await h.settle(render)
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.equal(teamSwitch().props['aria-checked'], 'true', 'the session switch was saved and is not reverted')
+    assert.equal(teamSwitch().props['data-dsh-rs-team-pending'], undefined)
+    assert.deepEqual(client.calls.reported, ['本次会话已切换，无法确认新会话的默认值是否已保存'])
+    assert.equal(client.calls.teamDefaults.length, 1)
+
+    // The configForms service rejecting is treated the same way.
+    h.unmount()
+    let teamB = { enabled: false }
+    const second = startClient({
+      team: () => teamB,
+      setEnabled: async (sessionId, enabled) => { teamB = { enabled }; return { ok: true, value: { enabled } } },
+      configForms: async () => { throw new Error('read-only settings') },
+    })
+    await h.settle(() => second.render())
+    teamSwitch().props.onClick()
+    await h.settle(() => second.render())
+    assert.equal(teamSwitch().props['aria-checked'], 'true')
+    assert.deepEqual(second.calls.reported, ['本次会话已切换，无法确认新会话的默认值是否已保存'])
+
+    // English copy for the same warning.
+    h.unmount()
+    let teamC = { enabled: false }
+    const third = startClient({
+      locale: 'en',
+      team: () => teamC,
+      setEnabled: async (sessionId, enabled) => { teamC = { enabled }; return { ok: true, value: { enabled } } },
+      configForms: async () => false,
+    })
+    await h.settle(() => third.render())
+    teamSwitch().props.onClick()
+    await h.settle(() => third.render())
+    assert.deepEqual(third.calls.reported, ['Team mode changed for this session. Could not confirm the default was saved for new sessions.'])
+  } finally { restore(); h.unmount() }
+})
+
+test('DSH 0.4: a failed or unavailable session toggle never attempts to save the new-session default', async () => {
+  const restore = h.useDocument()
+  try {
+    const failing = startClient({ team: { enabled: false }, setEnabled: async () => ({ ok: false, error: { code: 'agent-team/failed', message: 'disk full' } }) })
+    await h.settle(() => failing.render())
+    teamSwitch().props.onClick()
+    await h.settle(() => failing.render())
+    assert.equal(failing.calls.setEnabled.length, 1)
+    assert.equal(failing.calls.teamDefaults.length, 0, 'no default written when the session value was not saved')
+    assert.equal(failing.calls.reported.length, 1)
+    assert.ok(failing.calls.reported[0].includes('disk full'))
+  } finally { restore(); h.unmount() }
+})
+
+test('DSH 0.4: an older or reduced client without the configForms service still switches teamwork normally', async () => {
+  const restore = h.useDocument()
+  try {
+    for (const configForms of ['missing', 'no-form']) {
+      h.unmount()
+      let team = { enabled: false }
+      const client = startClient({ team: () => team, setEnabled: async (sessionId, enabled) => { team = { enabled }; return { ok: true, value: { enabled } } }, configForms })
+      const render = () => client.render()
+      await h.settle(render)
+      teamSwitch().props.onClick()
+      await h.settle(render)
+      assert.deepEqual(client.calls.setEnabled, [{ sessionId: 's-1', enabled: true }], `setEnabled called with configForms=${configForms}`)
+      assert.equal(teamSwitch().props['aria-checked'], 'true')
+      assert.equal(teamSwitch().props['data-dsh-rs-team-pending'], undefined)
+      assert.equal(client.calls.teamDefaults.length, 0)
+      assert.equal(client.calls.reported, undefined, 'no warning without the forms service')
+    }
+  } finally { restore(); h.unmount() }
+})
+
+test('DSH 0.4: confirming teamwork off also saves the new-session default; a default-save failure closes the dialog and shows a warning toast', async () => {
+  const restore = h.useDocument()
+  const restoreTimers = useFakeTimers()
+  try {
+    let team = { enabled: true }
+    const client = startClient({
+      team: () => team,
+      setEnabled: async (sessionId, enabled) => { team = { enabled }; return { ok: true, value: { enabled } } },
+      configForms: async () => false,
+    })
+    const render = () => client.render()
+    await h.settle(render)
+    teamSwitch().props.onClick()
+    await h.settle(render)
+    assert.notEqual(dialog(), undefined)
+    const confirm = hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary')
+    confirm.props.onClick()
+    await h.settle(render)
+    assert.equal(dialog(), undefined, 'the dialog closes: the session switch itself succeeded')
+    assert.deepEqual(client.calls.setEnabled, [{ sessionId: 's-1', enabled: false }])
+    assert.deepEqual(client.calls.teamDefaults, [{ id: 'agent-team', field: 'defaultEnabled', value: false }])
+    assert.equal(teamSwitch().props['aria-checked'], 'false')
+    assert.equal(client.calls.reported, undefined, 'the shell.overlay slot gets no props, so the overlay owns the warning')
+    const toast = () => hosts().find(n => n.props?.['data-dsh-rs-team-toast'] !== undefined)
+    assert.notEqual(toast(), undefined, 'a toast is portaled to the body')
+    assert.equal(toast().props.role, 'status')
+    assert.ok(textIn(toast().children).includes('本次会话已切换，无法确认新会话的默认值是否已保存'))
+    const timer = timers.find(t => t.ms === 5000)
+    assert.notEqual(timer, undefined, 'the toast clears itself after a few seconds')
+    timer.fn()
+    await h.settle(render)
+    assert.equal(toast(), undefined)
+    // Dismiss button also clears a toast early.
+    h.unmount()
+    let teamB = { enabled: true }
+    const second = startClient({
+      team: () => teamB,
+      setEnabled: async (sessionId, enabled) => { teamB = { enabled }; return { ok: true, value: { enabled } } },
+      configForms: async () => { throw new Error('offline') },
+    })
+    await h.settle(() => second.render())
+    teamSwitch().props.onClick()
+    await h.settle(() => second.render())
+    hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary').props.onClick()
+    await h.settle(() => second.render())
+    const toastB = () => hosts().find(n => n.props?.['data-dsh-rs-team-toast'] !== undefined)
+    assert.notEqual(toastB(), undefined)
+    hosts().find(n => n.props?.className === 'dsh-rs-toast-close').props.onClick()
+    await h.settle(() => second.render())
+    assert.equal(toastB(), undefined)
+    h.unmount()
+    // A successful default save shows no toast at all.
+    const timersBefore = timers.length
+    let teamC = { enabled: true }
+    const third = startClient({
+      team: () => teamC,
+      setEnabled: async (sessionId, enabled) => { teamC = { enabled }; return { ok: true, value: { enabled } } },
+    })
+    await h.settle(() => third.render())
+    teamSwitch().props.onClick()
+    await h.settle(() => third.render())
+    hosts().find(n => n.props?.className === 'dsh-rs-btn dsh-rs-btn-primary').props.onClick()
+    await h.settle(() => third.render())
+    assert.equal(hosts().find(n => n.props?.['data-dsh-rs-team-toast'] !== undefined), undefined)
+    assert.equal(third.calls.teamDefaults.length, 1)
+    assert.equal(timers.slice(timersBefore).filter(t => t.ms === 5000).length, 0, 'no toast timer when the default saved')
   } finally { restoreTimers(); restore(); h.unmount() }
 })

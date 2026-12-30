@@ -39,6 +39,6 @@ test('the manifest declares both halves and an allowlisted file set', () => {
   for (const needed of ['index.js', 'client.js', 'core.js', 'cordis.patch.yml', 'locale/*.json', 'docs', 'icon.svg']) {
     assert.ok(pkg.files.includes(needed), `files lists ${needed}`)
   }
-  assert.ok(pkg.engines.dsh.startsWith('^0.3.0'))
+  assert.equal(pkg.engines.dsh, '^0.4.0-rc.2', 'declares the DSH 0.4 runtime this release is verified against')
   assert.equal(pkg.license, 'MIT')
 })
