@@ -21,6 +21,20 @@ settings page's preview pill is now a draggable mini slider that tries the
 gradient, particles and dots at any strength. Only the browser half changed;
 preferences, the Host route and the reasoning-level behaviour are the same.
 
+Version 0.4.0 is the DSH `0.4.0-rc.2` compatibility release. DSH refuses a
+bundle or row whose declared `engines.dsh` range excludes the running version;
+0.3.1 declared `^0.3.0-rc.2`, which ends before `0.4.0-rc.2`, so DSH 0.4
+skipped the bundle and the plugin showed as disabled even though it was still
+installed. The range is now `^0.4.0-rc.2` (verified against `0.4.0-rc.2`).
+Two surface migrations from the bundled 0.4 upgrade guides are applied as
+well: the client's associated Cordis service keys use `remote:<namespace>`
+instead of `remote.<namespace>` (guide `v0.4.0-alpha.1/cordis-associate-colon`),
+and the teamwork switch mirrors the new "also sets the default for new root
+Sessions" behaviour through the client `configForms` service (guide
+`v0.4.0-alpha.2/team-menu-default`). The picker DOM the deck styles, the slot
+names, the projection shapes and the Host preferences route were checked
+against the 0.4.0-rc.2 bundles and by running the plugin in a 0.4.0-rc.2 host.
+
 ## What you see
 
 Open the model picker (click the model chip at the bottom of the composer):
@@ -193,6 +207,30 @@ detail pane containing a switch). Behaviour mirrors the shipped pane:
 - Failure: the switch returns to the durable projection value and the message
   is reported through the picker's `reportFailure` (toast) or, inside the
   dialog, shown inline with the buttons re-enabled for retry.
+- **DSH 0.4 new-session default.** In 0.4 the shipped picker's teamwork switch
+  also stores its value as the default for new root Sessions
+  (`agent-team.defaultEnabled`). The deck's switch mirrors this: `ports.setTeam`
+  first awaits `remote.agentTeams.setEnabled(sessionId, enabled)`; only when
+  the response is `ok` does it call
+  `ctx.get('configForms')?.get?.('agent-team')?.set('defaultEnabled', enabled)`
+  (best effort). If that form is missing (an older or reduced client) the
+  switch works exactly as before and no warning is shown. If the form rejects
+  or resolves `false`, the session value stays saved — the switch is not
+  reverted — and the user is told the new-session default could not be
+  confirmed as saved: the deck reports the localized `teamDefaultFailed`
+  through the picker's toast, and when the change came from the confirmation
+  dialog the overlay (which receives no slot props) closes the dialog and
+  shows its own short `role="status"` toast, auto-clearing after 5 s and
+  dismissable. The copy matches the shipped switch:
+  `Team mode changed for this session. Could not confirm the default was saved for new sessions.` /
+  `本次会话已切换，无法确认新会话的默认值是否已保存`.
+- The `lastUsed` condition was rechecked against the 0.4 projection: the
+  `modelSelection` state is `{ lastUsed, pending }`, the wire view is
+  `{ lastUsed, next: pending ?? lastUsed }`, `lastUsed` is written by a
+  `request/header` (after the first model request) and `next` by
+  `model/selection`. The deck still reads `next ?? lastUsed` for the displayed
+  and recorded selection and uses `lastUsed !== null` for the turn-off
+  confirmation, exactly like the shipped 0.4 pane.
 - Hidden for addressed and listed subagent sessions and when the Host exposes
   no `agentTeam` projection — the same conditions as the shipped option.
 - The shipped `agent-team` command row, shared-task board and activity view are
@@ -452,6 +490,11 @@ popup as a portal into `document.body`:
   for local continuable subagents.
 - `ctx.remote.agentTeams.setEnabled(sessionId, enabled)` → `{ ok: true, … }` or
   `{ ok: false, error: { code, message } }`.
+- `ctx.get('configForms')?.get('agent-team').set('defaultEnabled', enabled)`
+  (DSH 0.4 client service, `ConfigForms` from `dsh-client-ui-settings`,
+  returning a promise of `true` on saved / `false` on rejected): persists the
+  new-session default after a successful teamwork toggle. Optional; absent in
+  older clients.
 - `props.useProjection('modelSelection')` gives `{ lastUsed, next }`; the deck
   reads `next ?? lastUsed`. `props.useProjection('agentTeam')` gives
   `{ enabled, … }`.
@@ -462,14 +505,25 @@ popup as a portal into `document.body`:
 - `ctx.slots.inject('conversation.input.model.options', …)`,
   `ctx.slots.inject('shell.overlay', …)` and `ctx.slots.inject('settings.section', …)`
   as described above.
+- The client plugin's `inject` list is
+  `['slots', 'locale', 'sessions', 'remote', 'remote:models', 'remote:session', 'remote:agentTeams']`.
+  The associated-namespace keys use the DSH 0.4 colon spelling; property access
+  on the service stays dotted (`ctx.remote.models`, `ctx.remote.session`,
+  `ctx.remote.agentTeams`). The 0.4 runtime silently normalises the old dotted
+  keys, but that compatibility layer is temporary; the plugin no longer uses
+  it. `dsh.client.inject` in the manifest still names only
+  `@deepseek-ai/dsh-client-ui-conversation` and `@deepseek-ai/dsh-api-remotes`.
 - Host side: the optional `webServer` service with `register({ kind, path,
   auth, handler })`, and the browser's same-origin `fetch` to the plugin's own
   preferences route.
 
-No tools are registered. The only file written is the plugin's own
-`reasoning-slider.json` under the DSH home. Disabling the plugin removes the
-slot entries, the stylesheet and the store subscriptions; the Host route is
-disposed with its effect.
+No tools are registered. The plugin writes its own `reasoning-slider.json`
+under the DSH home; the DSH 0.4 teamwork default is written by DSH's own
+settings service when the client `configForms` form is asked to save
+`agent-team.defaultEnabled` (the `agent-team` entry in the profile's
+`cordis.patch.yml`). Disabling the plugin removes the slot entries, the
+stylesheet and the store subscriptions; the Host route is disposed with its
+effect.
 
 ### Theme tokens and colours
 
@@ -489,7 +543,7 @@ user's colours at runtime.
 
 ## Verification
 
-- `node --test` from the package directory: **74 tests** across `core.test.mjs`
+- `node --test` from the package directory: **80 tests** across `core.test.mjs`
   (pure logic: effort sorting, ladder, pointer/keyboard maths, selection
   validation, `isHexColor` / `mixColor` / `normalizePrefs` / `mergePrefs` /
   `strengthColor`, bilingual copy parity and the short hint wording, locale
@@ -520,7 +574,16 @@ user's colours at runtime.
   particles when on and five in-pill dots when off, recolours with custom
   colours, keeps its local position across preference changes and reset, and
   never saves a preference, re-reads, or changes the deck or model
-  selection; no JavaScript timers drive the motion), and `host.test.mjs`
+  selection; no JavaScript timers drive the motion; for 0.4.0 also: the client
+  `inject` list uses the colon-associated keys and no dotted `remote.*` key;
+  enabling teamwork saves the session value first and then
+  `agent-team.defaultEnabled` through `configForms`; turning it off in a fresh
+  session saves `defaultEnabled: false`; a default-save that resolves `false`
+  or rejects keeps the session switch and reports the localized warning in
+  both languages; a failed `setEnabled` never writes a default; a missing
+  `configForms` service or missing form is tolerated silently; confirming the
+  dialog also saves the default and a default-save failure there closes the
+  dialog and shows the dismissable, auto-clearing toast), and `host.test.mjs`
   (route registration contract `exact` / path / `auth: 'required'` / disposal
   shape, no-web-server tolerance, `DSH_HOME` path resolution, GET defaults,
   PUT persistence to a temp directory, partial merge, fresh-handler read-back,
@@ -642,6 +705,45 @@ Not verified live for 0.3.1: touch dragging on a physical device (the preview
 and the deck share the same pointer-event path), the English locale in the
 real browser (covered by the unit harness), and a real provider account (the
 fixture adapter stands in). The real desktop session was not modified.
+
+### Real host (v0.4.0-rc.2)
+
+Verified against DSH `0.4.0-rc.2` (Windows, the installed Desktop build's
+bundled `dsh web` host run from the 0.4 CLI launcher) with a throwaway
+`DSH_HOME` whose scratch profile links the package directory (manifest
+`0.4.0`, `engines.dsh: ^0.4.0-rc.2`) and the same disposable in-process
+fixture LLM adapter. Headless Chrome 159 drove the page with real mouse and
+keyboard events. The bundled 0.4 upgrade-guide index was read for every step
+from `v0.3.0-rc.2` through `v0.4.0-rc.2`: the two guides touching surfaces
+this plugin uses were applied (`v0.4.0-alpha.1/cordis-associate-colon`,
+`v0.4.0-alpha.2/team-menu-default`); the rest were checked and skipped as
+unrelated (agent factories, compaction, CUA, forge/worktree, persistence
+backends, tool registry, chat/transcript width, session search, workspace
+identity, pi-ai catalog entries — the deck reads efforts dynamically from the
+catalog — and POSIX file modes).
+
+| Claim | How it was checked |
+|---|---|
+| The bundle loads on 0.4.0-rc.2 with the new declared range | Host stdout showed `[rs-fixture-llm] registered provider "fixture" with 4 models` and `dsh web: http://127.0.0.1:<port>/?token=…`; the page carried `style[data-dsh-reasoning-slider]` (one sheet), no page exceptions or slot errors, and the composer showed the native trigger `选择模型，当前 Fixture three level，推理等级 High`. (With the previous `^0.3.0-rc.2` range 0.4 refuses the bundle before any of this runs.) |
+| Deck renders in the 0.4 picker | Opening the picker: `menu "模型与推理等级"` has `data-dsh-rs-panel="root"`, 320×202 px at (846.58, 262.5). Its direct children: material div; the shipped model row `button[role="menuitem"]` containing `[data-provider-id]` — 288×36 px at (862.58, 325.5), flex, centred, order 2, text `Fixture three level`; the native effort row `推理等级 High` — `display: none`; the deck root `display: contents`. `[data-model-menu-pane="agent-team"]` (the shipped summary button) is `display: none`. Header `推理等级` / `High`; menu custom properties `--dsh-rs-low: #3b82f6`, `--dsh-rs-high: #8b5cf6`, `--dsh-rs-strength: #636ff6`; gradient layer `linear-gradient(90deg, rgb(59,130,246) 0%, rgb(139,92,246) 100%)`. Track 288×36 at (862.58, 371.5); rail and fill both 288×22 px at y 378.5, `border-radius: 999px`; thumb 26×26 px at (993.58, 376.5), white, radius 50%, empty text; 21 particles (17 dots + 4 sparkles); one grey in-pill dot at (1137.58, 389.5) for the uncrossed top stop. Screenshot `v040-dsh040-deck-dark` captured. |
+| Motion, drag, snap, save, keyboard | Particles at rest: `animation-name: dsh-rs-drift, dsh-rs-twinkle`; transform changed between samples (e.g. `matrix(1,0,0,1, 0.586, 0.089)` while held at fraction 0.68 and `18.457, 2.819` later at rest at the top). Real-pointer drag from High (0.5): at 0.68 the thumb centre was 1053.73 px (= 862.58 + 13 + 262 × 0.68), value still `High`, fraction 0.68, fill 204.16 px, strength `#7168f6`, 21 particles, one grey dot; at 0.90 preview `Extra high`, thumb centre 1111.38, fill 261.80, strength `#8360f6`; released at 0.90 → snapped to fraction 1, fill 288 px, strength `#8b5cf6`, zero dots, trigger caption `Fixture three level，推理等级 Extra high`, particles still animating. Dragged back to 0.05 (thumb 888.67, fill 39.09, strength `#3f80f6`, two uncrossed dots) and released → `Light`, fraction 0, fill 26 px, strength `#3b82f6`, trigger `…推理等级 Light`. After focusing the track, real `End` → `Extra high`, fraction 1, strength `#8b5cf6`, zero dots; `ArrowLeft` while at Light stayed Light. |
+| Hover hint on the switch | Hovering the switch with a real mouse move set `data-dsh-rs-team-hint="shown"` and the centred model row's `::after` opacity to 1; moving away removed the attribute and returned opacity to 0. Screenshot `v040-hover-hint` shows `复杂任务表现更优，但 token 开销更高。` on the model-name line. The switch keeps `title`/`aria-description` `复杂任务表现更优，但 token 开销更高。`. |
+| Settings page on 0.4 | Account menu → 设置 → nav row 「思考强度滑块」 at (406, 328) opened the section. Initial state: colours `#3b82f6` / `#8b5cf6`; preview `role="slider"`, `aria-label="试一试强度渐变"`, `aria-valuenow=62`, `aria-valuetext="强度 62%"`, thumb centre 734.67 px, fill 158.67 px, strength `#6d6af6`, readout `62%`, 21 preview particles, two grey dots ahead. Typing `#ff5500` and `#00c896` in the hex fields saved both (`GET /reasoning-slider/api/prefs` returned them), status showed 「已保存」, preview strength `#619c5d` and 21 particles, gradient layer `rgb(255,85,0) → rgb(0,200,150)`. Typing `#12` showed 「请输入 6 位十六进制颜色，例如 #3b82f6。」, set `aria-invalid="true"`, kept the colour input at `#ff5500` and did not change prefs; blur restored `#ff5500`. Real click on the particle switch saved `particles: false`, swapped to the off hint, and the preview then showed 0 particles with five dots (`true,true,true,false,false` at 62 %); switching back saved `true` with 21 particles and two grey dots. Screenshots captured (`v040-settings-default`, `v040-settings-custom-colors`, `v040-settings-particles-off`). |
+| Draggable preview on 0.4 | Real mouse drag of the preview from 62 % to 20 %: `aria-valuenow=20`, fraction 0.2, `data-dsh-rs-preview-dragging="true"`, thumb centre 644.8 px (= 589 + 13 + 214 × 0.2), fill 68.8 px, strength `#cc6c1e`, readout `20%`, four grey dots ahead; to 80 %: thumb centre 773.19, fill 197.19, strength `#33b178`, one grey dot ahead; after release the thumb stays at 80 %, the dragged flag clears. Prefs before and after the preview drag were identical. Keyboard with the preview focused: `ArrowLeft` → 70 % (`#4ca669`, thumb 751.8), `Home` → 0 % (thumb 602, fill 26, strength `#ff5500`). 「恢复默认」 saved the default triple, restored colours and particles, status 「已保存」, and left the preview thumb at 0 % with the default strength `#3b82f6`. |
+| Preferences persist across reload on 0.4 | `PUT` `{lowColor:'#22c55e', highColor:'#ec4899', particles:false}` → 200; an invalid PUT → 400 `invalid-prefs`; `POST` → 405 with `Allow: GET, PUT`. After a full `Page.reload`: the deck showed low `#22c55e`, high `#ec4899`, gradient `rgb(34,197,94) → rgb(236,72,153)`, strength `#87877c`, `data-dsh-rs-particles="off"`, 0 particles and the in-pill dots `true,true,false`. Restoring the default triple through the route and reloading left the file at `{lowColor:'#3b82f6', highColor:'#8b5cf6', particles:true}`. |
+| Teamwork on also saves the new-session default (0.4) | Real click on the deck switch (session with no recorded request yet): `aria-checked` became `true` within 0.4 s and stayed `true` with no pending flag, no dialog and no toast. Reading the scratch profile's `cordis.patch.yml` afterwards showed DSH had written `- id: agent-team … config: { maxTasks: 256, defaultEnabled: true }` — the plugin's `configForms` call, not the shipped switch (which is hidden by our CSS). |
+| Teamwork off with confirmation on 0.4 | Sent one prompt to the synthetic fixture model: reply `Fixture reply: reasoningEffort=xhigh`, host log `[rs-fixture-llm] stream {"model":"three-level","reasoningEffort":"xhigh","purpose":null}` — the effort chosen with the deck reached the model request on 0.4, and the request header populated `modelSelection.lastUsed`. Reopened picker: switch checked. Real click on the switch: the picker closed (`menuOpen=false`, trigger caption now includes `· Team`) and a native `role="alertdialog"` appeared with 「确认关闭智能体团队协作？」, the two explanatory paragraphs and buttons 取消 / 确认关闭. Real click on 确认关闭: within 0.4 s the dialog was gone, no toast appeared, the picker stayed closed; reopening showed the switch unchecked and the trigger caption back to `Fixture three level，推理等级 Extra high`; `cordis.patch.yml` now had `defaultEnabled: false`. Screenshot `v040-team-confirm-dialog`. |
+| Native model list and five-level model on 0.4 | Real click on the centred model row: the marked panel was removed, the menu's role became `group`, a searchbox was present and options listed `DeepSeek-V4.1-Flash-1214`, `DeepSeek-V4-Pro`, the two provider groups and the four Fixture models; the deck was absent while the list was open. Choosing `Fixture five level` closed the picker (trigger `…Fixture five level，推理等级 Medium`); reopening gave `aria-valuemin 0 / max 4`, value `Medium`, fraction 0.25, strength `#4f79f6`, 21 particles and three grey uncrossed dots. Choosing `Fixture three level` again returned to `High`. |
+| Light palette and reduced motion on 0.4 | Emulated `prefers-color-scheme: light` live: body `rgb(255,255,255)`, deck still `Medium` with same geometry/particles and strength `#4f79f6`; screenshot `v040-deck-light`. Emulated `prefers-reduced-motion: reduce`: particle `animation-name: none` while 21 particles stayed visible; restoring dark gave body `rgb(21,21,23)` and `dsh-rs-drift, dsh-rs-twinkle` again. |
+
+Observed while preparing the 0.4 scratch run: the throwaway fixture adapter
+needed its `prepareCall` model metadata to carry the provider route in 0.4
+(`adapter returned invalid exact model metadata … INVALID_MODEL_INFO` until
+`{ provider, …model }` was returned); that is a property of the scratch
+fixture only and no plugin code was involved. Not verified live for 0.4.0:
+the failure-toast path for the new-session default (covered by the unit
+harness), touch dragging, and a real provider account. The real desktop
+session was not modified by the scratch run.
 
 ### Installed desktop confirmation
 

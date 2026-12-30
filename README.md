@@ -82,6 +82,12 @@ reasoning-level row, and agent teamwork is a direct switch at the bottom.
   and warning as the native flow) before calling `agentTeams.setEnabled`.
   Subagent sessions hide the switch, as before. Failures leave the switch on
   the durable value and report through the picker's toast or the dialog.
+  On DSH 0.4 the switch also remembers the choice as the default for new root
+  sessions, exactly like the shipped teamwork switch: after the session value
+  is saved the plugin writes `agent-team.defaultEnabled` through the client
+  `configForms` service. If that second save cannot be confirmed, the session
+  value still stands and a short warning toast says the new-session default
+  may not have been saved (the same wording as the shipped switch).
 - **Session-scoped.** Changes apply to the session the picker belongs to. The
   next model request uses the new effort; a running step keeps the one it
   started with. A fresh session shows the deployment's saved default effort
@@ -96,8 +102,10 @@ reasoning-level row, and agent teamwork is a direct switch at the bottom.
 
 ## Install
 
-**Prerequisites:** DSH `0.3.0-rc.2` or a later `0.3.x` (`engines.dsh` is
-`^0.3.0-rc.2`). The plugin is plain ESM: there is no build step at install time and no runtime
+**Prerequisites:** DSH `0.4.0-rc.2` or a later `0.4.x` (`engines.dsh` is
+`^0.4.0-rc.2`; verified against `0.4.0-rc.2`). DSH `0.3.x` needs plugin release `0.3.1`, which
+declares `^0.3.0-rc.2`; DSH refuses to load a release whose declared range excludes the running
+version. The plugin is plain ESM: there is no build step at install time and no runtime
 dependencies; the committed `client.js` is ready to serve. The Host half (`index.js`) needs the
 bundled web server for the settings route; on a DSH build without it the deck still works with the
 default appearance and the settings page reports that it could not save.
@@ -148,8 +156,13 @@ again with the new version) and reload the window; restart DSH Desktop if the
 Host half changed. Upgrading from 0.2 to 0.3 added the Host preferences route
 (restart once if the settings page reports that it cannot save). The 0.3.1
 tweak only changes the browser half: moving particles and a draggable settings
-preview; preferences, the settings route and the reasoning-level behaviour are
-unchanged, so reloading the window is enough.
+preview. **0.4.0** is the DSH `0.4.0-rc.2` compatibility release: the declared
+range is now `^0.4.0-rc.2`, the client's associated service keys use the 0.4
+`remote:<namespace>` spelling, and the teamwork switch mirrors the 0.4
+new-session default behaviour. Install `0.4.0` on DSH `0.4.x`; stay on
+`0.3.1` for DSH `0.3.x`. On DSH `0.4.0-rc.2` the plugin reloads into the
+running window after the upgrade; restart DSH Desktop once if the window does
+not pick up the re-enabled plugin.
 
 ### Uninstall
 
